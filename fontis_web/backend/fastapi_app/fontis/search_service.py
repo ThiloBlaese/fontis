@@ -10,7 +10,12 @@ logger = logging.getLogger("fontis_search")
 
 class SearchService:
     _embedding_model = None
+    _indexing_status = {"isIndexing": False, "processed": 0, "total": 0}
     MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+    @classmethod
+    def get_indexing_status(cls) -> Dict[str, Any]:
+        return dict(cls._indexing_status)
 
     @classmethod
     def _find_bundled_model_dir(cls) -> Optional[str]:
@@ -176,19 +181,36 @@ class SearchService:
                 to_embed_hashes.append(text_hash)
                 
         if to_embed_ids:
-            logger.info(f"Generating embeddings for {len(to_embed_ids)} records...")
-            model = self.get_embedding_model()
-            embeddings = list(model.embed(to_embed_texts))
-            
-            with self.db.conn:
-                for rec_id, text_hash, emb in zip(to_embed_ids, to_embed_hashes, embeddings):
-                    emb_bytes = np.array(emb, dtype=np.float32).tobytes()
-                    self.db["records_embeddings"].insert({
-                        "id": rec_id,
-                        "text_hash": text_hash,
-                        "embedding": emb_bytes
-                    }, pk="id", replace=True)
-            logger.info("Embeddings sync completed.")
+            total = len(to_embed_ids)
+            batch_size = 32
+            logger.info(f"Generating embeddings for {total} records (batch_size={batch_size})...")
+            SearchService._indexing_status = {"isIndexing": True, "processed": 0, "total": total}
+            try:
+                model = self.get_embedding_model()
+                for start in range(0, total, batch_size):
+                    end = min(start + batch_size, total)
+                    batch_ids = to_embed_ids[start:end]
+                    batch_texts = to_embed_texts[start:end]
+                    batch_hashes = to_embed_hashes[start:end]
+
+                    embeddings = list(model.embed(batch_texts))
+                    with self.db.conn:
+                        for rec_id, text_hash, emb in zip(batch_ids, batch_hashes, embeddings):
+                            emb_bytes = np.array(emb, dtype=np.float32).tobytes()
+                            self.db["records_embeddings"].insert({
+                                "id": rec_id,
+                                "text_hash": text_hash,
+                                "embedding": emb_bytes
+                            }, pk="id", replace=True)
+
+                    SearchService._indexing_status = {
+                        "isIndexing": True,
+                        "processed": end,
+                        "total": total,
+                    }
+                logger.info("Embeddings sync completed.")
+            finally:
+                SearchService._indexing_status = {"isIndexing": False, "processed": 0, "total": 0}
             
         # Clean up orphaned embeddings (records that were deleted)
         records_ids_set = {row["id"] for row in records_rows}

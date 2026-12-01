@@ -47,7 +47,7 @@ def index_node(node_id: str, current_user: dict = Depends(get_current_user)):
 
 @router.get("/api/global-indexing-status")
 def get_global_indexing_status(current_user: dict = Depends(get_current_user)):
-    return {"isIndexing": False}
+    return SearchService.get_indexing_status()
 
 
 @router.get("/api/debug/index")

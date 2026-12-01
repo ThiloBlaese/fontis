@@ -307,6 +307,16 @@ export const importEadXml = async (file, mapping, append = false, nodeId = null)
     }
 };
 
+export const fetchGlobalIndexingStatus = async () => {
+    try {
+        const response = await apiFetch('/api/global-indexing-status');
+        if (!response.ok) return { isIndexing: false, processed: 0, total: 0 };
+        return await response.json();
+    } catch {
+        return { isIndexing: false, processed: 0, total: 0 };
+    }
+};
+
 export const searchNodes = async (queries, fromYear, toYear, offset = 0, limit = 50, mode = 'classic', lowestLevelOnly = false, signal = null) => {
     let url = `/api/search?`;
     if (queries && queries.length > 0) {

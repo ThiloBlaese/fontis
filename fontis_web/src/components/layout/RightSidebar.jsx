@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Search, ArrowRight, X, Info, RotateCcw } from 'lucide-react';
+import { Search, ArrowRight, X, Info, RotateCcw, Loader2 } from 'lucide-react';
 
-import { searchNodes } from '../../api';
+import { searchNodes, fetchGlobalIndexingStatus } from '../../api';
 
 const RightSidebar = ({
   width,
@@ -52,9 +52,37 @@ const RightSidebar = ({
     const [isSearching, setIsSearching] = useState(false);
     const [isSearchingMore, setIsSearchingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
+    const [indexingStatus, setIndexingStatus] = useState({ isIndexing: false, processed: 0, total: 0 });
     const inputRef = React.useRef(null);
     const searchAbortControllerRef = React.useRef(null);
     const searchSeqRef = React.useRef(0);
+
+    // Poll backend indexing progress while a semantic/hybrid search is running
+    React.useEffect(() => {
+        if (!isSearching || searchMode === 'classic') {
+            setIndexingStatus({ isIndexing: false, processed: 0, total: 0 });
+            return;
+        }
+
+        let cancelled = false;
+        const poll = async () => {
+            const status = await fetchGlobalIndexingStatus();
+            if (!cancelled && status) {
+                setIndexingStatus({
+                    isIndexing: Boolean(status.isIndexing),
+                    processed: status.processed || 0,
+                    total: status.total || 0
+                });
+            }
+        };
+
+        poll();
+        const intervalId = setInterval(poll, 400);
+        return () => {
+            cancelled = true;
+            clearInterval(intervalId);
+        };
+    }, [isSearching, searchMode]);
 
     React.useEffect(() => {
         if (isOpen && inputRef.current) {
@@ -115,12 +143,13 @@ const RightSidebar = ({
         searchAbortControllerRef.current = controller;
         const currentSeq = ++searchSeqRef.current;
 
-        // Auto-timeout after 20 seconds to prevent getting stuck in "Suche läuft..."
+        // Allow generous timeout for first-time semantic embedding generation on large archives
+        const timeoutMs = searchMode === 'classic' ? 20000 : 300000;
         const timeoutId = setTimeout(() => {
             if (currentSeq === searchSeqRef.current) {
                 controller.abort();
             }
-        }, 20000);
+        }, timeoutMs);
 
         setIsSearching(true);
         setHasSearched(true);
@@ -315,9 +344,38 @@ const RightSidebar = ({
                 className="flex-1 overflow-y-auto p-2"
             >
                 {isSearching ? (
-                    <div className="text-center text-slate-400 mt-10 text-sm font-medium flex flex-col items-center gap-2">
-                        <Search size={20} className="text-slate-400 mb-1" />
-                        <span className="text-xs text-slate-500">Suche läuft...</span>
+                    <div className="text-center text-slate-500 mt-10 px-4 flex flex-col items-center gap-2.5">
+                        <Loader2 size={20} className="text-blue-500 animate-spin" />
+                        {indexingStatus.isIndexing && indexingStatus.total > 0 ? (
+                            <div className="w-full max-w-[240px] space-y-2">
+                                <div className="text-xs font-semibold text-slate-700">
+                                    Semantischer Suchindex wird erstellt…
+                                </div>
+                                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200/80">
+                                    <div
+                                        className="h-full bg-blue-500 transition-all duration-300"
+                                        style={{
+                                            width: `${Math.min(100, Math.round((indexingStatus.processed / indexingStatus.total) * 100))}%`
+                                        }}
+                                    />
+                                </div>
+                                <div className="text-[11px] font-medium text-slate-500">
+                                    {indexingStatus.processed} / {indexingStatus.total} Datensätze ({Math.min(100, Math.round((indexingStatus.processed / indexingStatus.total) * 100))} %)
+                                </div>
+                                <div className="text-[11px] text-slate-400 leading-relaxed">
+                                    Dies geschieht nur einmalig für neue oder geänderte Datensätze.
+                                </div>
+                            </div>
+                        ) : (
+                            <>
+                                <span className="text-xs font-medium text-slate-600">Suche läuft…</span>
+                                {searchMode !== 'classic' && (
+                                    <span className="text-[11px] text-slate-400">
+                                        Semantisches Modell wird vorbereitet…
+                                    </span>
+                                )}
+                            </>
+                        )}
                     </div>
                 ) : hasSearched && searchResults.length === 0 ? (
                     <div className="text-center text-slate-500 mt-10 px-4 flex flex-col items-center gap-2">
