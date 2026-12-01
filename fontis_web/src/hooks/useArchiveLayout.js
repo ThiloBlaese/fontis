@@ -17,15 +17,6 @@ export const useArchiveLayout = (activeNodeId, layoutFields, updateActiveNodeDat
         newlyCreatedFieldIdRef.current = id;
     };
 
-    const updateFieldState = (fieldId, key, value) => {
-        if (key === 'layoutFields') {
-            updateActiveNodeData({ layoutFields: value });
-        } else {
-            const newLayout = layoutFields.map(f => f.id === fieldId ? { ...f, [key]: value } : f);
-            updateActiveNodeData({ layoutFields: newLayout });
-        }
-    };
-
     const saveLayout = async (manualLayout = null) => {
         try {
             const layoutToSave = manualLayout || layoutFields;
@@ -36,7 +27,16 @@ export const useArchiveLayout = (activeNodeId, layoutFields, updateActiveNodeDat
     };
 
     const handleFieldUpdate = (fieldId, key, value) => {
-        updateFieldState(fieldId, key, value);
+        if (key === 'layoutFields') {
+            updateActiveNodeData({ layoutFields: value });
+            return;
+        }
+        const newLayout = layoutFields.map(f => f.id === fieldId ? { ...f, [key]: value } : f);
+        updateActiveNodeData({ layoutFields: newLayout });
+        // Immediate toggles (without a subsequent blur event) must persist directly
+        if (key === 'isSelectionList' && activeNodeId) {
+            saveLayout(newLayout);
+        }
     };
 
     const handleFieldBlur = async (fieldId, value, key, manualLayout = null) => {

@@ -56,6 +56,7 @@ const DraggableField = ({
     const [isInitialMount, setIsInitialMount] = useState(isNew);
     const [isEditing, setIsEditing] = useState(false);
     const [uploadStatus, setUploadStatus] = useState(null); // 'uploading' | null
+    const [uploadError, setUploadError] = useState(null);
     const [currentAssetIndex, setCurrentAssetIndex] = useState(0);
     const [isTouchDraggingActive, setIsTouchDraggingActive] = useState(false);
 
@@ -110,14 +111,11 @@ const DraggableField = ({
     const isVisuallyBlocking = identifyBlockingPeriod(currentValue);
 
     // Multi-asset parsing ("asset:id|mime|name|thumb;;...")
+    // Strictly require 'asset:' prefix so plain text containing '|' is never misidentified as media
     const isMediaField =
         typeof currentValue === 'string' &&
-        (currentValue.startsWith('asset:') || currentValue.includes('|'));
-    const rawAssetString = isMediaField
-        ? currentValue.startsWith('asset:')
-            ? currentValue.substring(6)
-            : currentValue
-        : '';
+        currentValue.startsWith('asset:');
+    const rawAssetString = isMediaField ? currentValue.substring(6) : '';
     const assets = rawAssetString.split(';;').filter(a => a.trim().includes('|'));
 
     useEffect(() => {
@@ -146,10 +144,11 @@ const DraggableField = ({
             }
         }
 
+        setUploadError(null);
         if (!effectiveRecordId || !nodeId) {
             console.error('Missing ID context for upload:', { recordId: effectiveRecordId, nodeId });
-            alert(
-                'Digitalisat kann nicht importiert werden: Der Datensatz wurde noch nicht gespeichert.\n\nBitte ändern Sie kurz ein beliebiges Textfeld, um die Speicherung auszulösen, und versuchen Sie es dann erneut.'
+            setUploadError(
+                'Digitalisat kann nicht importiert werden: Der Datensatz wurde noch nicht gespeichert. Bitte speichern Sie zuerst ein Textfeld.'
             );
             return;
         }
@@ -161,8 +160,8 @@ const DraggableField = ({
         });
 
         if (invalidFiles.length > 0) {
-            alert(
-                `Ungültige Dateitypen: ${invalidFiles.map(f => f.name).join(', ')}.\n\nErlaubt sind: ${ALLOWED_EXTENSIONS.join(', ')}`
+            setUploadError(
+                `Ungültige Dateitypen: ${invalidFiles.map(f => f.name).join(', ')}.`
             );
             if (fileInputRef.current) fileInputRef.current.value = '';
             return;
@@ -201,8 +200,11 @@ const DraggableField = ({
                 }
 
                 const savedFile = await uploadRes.json();
+                const safeDisplayName = (savedFile.name || file.name || 'Datei')
+                    .replace(/\|/g, '_')
+                    .replace(/;;/g, '_');
                 uploadedAssetStrings.push(
-                    `${savedFile.id}|${savedFile.mime_type}|${file.name}|${savedFile.thumbnail_id || ''}`
+                    `${savedFile.id}|${savedFile.mime_type}|${safeDisplayName}|${savedFile.thumbnail_id || ''}`
                 );
             }
 
@@ -211,10 +213,10 @@ const DraggableField = ({
                 : `asset:${uploadedAssetStrings.join(';;')}`;
 
             onUpdate(field.id, 'value', newAssetString);
-            onBlur(field.id, newAssetString, 'value');
+            await onBlur(field.id, newAssetString, 'value');
             setCurrentAssetIndex(assets.length + uploadedAssetStrings.length - 1);
         } catch (err) {
-            alert(err.message);
+            setUploadError(err.message);
         } finally {
             setUploadStatus(null);
             if (fileInputRef.current) fileInputRef.current.value = '';
@@ -413,6 +415,24 @@ const DraggableField = ({
                     }
                 }}
             >
+                {uploadError && (
+                    <div
+                        role="alert"
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-x-2 top-2 z-30 bg-red-50 border border-red-200 text-red-700 text-[11px] px-2 py-1.5 rounded-md shadow-sm flex items-start gap-2"
+                    >
+                        <span className="flex-1 break-words">{uploadError}</span>
+                        <button
+                            type="button"
+                            onClick={() => setUploadError(null)}
+                            className="text-red-500 hover:text-red-700 font-bold shrink-0 cursor-pointer"
+                            title="Meldung schließen"
+                        >
+                            ✕
+                        </button>
+                    </div>
+                )}
+
                 {uploadStatus === 'uploading' && (
                     <div className="absolute top-2 right-2 z-30">
                         <div className="bg-white/80 backdrop-blur-sm px-2 py-1 rounded-md border border-blue-100 flex items-center gap-2 shadow-sm">

@@ -51,7 +51,8 @@ const DatabaseModal = ({ isOpen, onClose, onDatabaseChanged }) => {
         })
       });
       if (!res.ok) {
-        throw new Error('Konnte Datenbank nicht öffnen oder anlegen.');
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || 'Konnte Datenbank nicht öffnen oder anlegen.');
       }
       await fetchDbInfo();
       if (onDatabaseChanged) {

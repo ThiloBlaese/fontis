@@ -3,6 +3,7 @@ import { DownloadCloud, HardDriveUpload, AlertTriangle, CheckCircle, X } from 'l
 import { exportJson, importJson, exportCsv, importCsv, exportEadXml, importEadXml } from '../../api';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import { saveBlobWithDialog } from '../../utils/windowUtils';
+import { safeStorage } from '../../utils/storage';
 
 export default function ImportExportManager({ isOpen, onClose, activeNodeId }) {
     const [activeTab, setActiveTab] = useState('import'); // 'export' | 'import'
@@ -48,9 +49,13 @@ export default function ImportExportManager({ isOpen, onClose, activeNodeId }) {
                 ext = 'json';
             } else if (format === 'csv') {
                 const csvString = await exportCsv(exportScope === 'node' ? activeNodeId : null);
-                // Add BOM for Excel UTF-8 support
-                const bom = new Uint8Array([0xEF, 0xBB, 0xBF]);
-                blob = new Blob([bom, csvString], { type: 'text/csv;charset=utf-8;' });
+                // Add UTF-8 BOM for Excel only if backend did not already include one
+                if (csvString.startsWith('\uFEFF')) {
+                    blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+                } else {
+                    const bom = new Uint8Array([0xEF, 0xBB, 0xBF]);
+                    blob = new Blob([bom, csvString], { type: 'text/csv;charset=utf-8;' });
+                }
                 filename = `fontis_export_${new Date().toISOString().split('T')[0]}.csv`;
                 label = 'CSV Datei';
                 ext = 'csv';
@@ -85,7 +90,8 @@ export default function ImportExportManager({ isOpen, onClose, activeNodeId }) {
         // Check extension
         const expectedExt = format === 'ead' ? '.xml' : `.${format}`;
         if (!file.name.toLowerCase().endsWith(expectedExt)) {
-            alert(`Bitte wählen Sie eine ${expectedExt} Datei aus.`);
+            setImportStatus('error');
+            setImportMessage(`Bitte wählen Sie eine ${expectedExt} Datei aus.`);
             if (fileInputRef.current) fileInputRef.current.value = '';
             return;
         }
@@ -94,10 +100,10 @@ export default function ImportExportManager({ isOpen, onClose, activeNodeId }) {
     const triggerImportClick = () => {
         const file = fileInputRef.current?.files[0];
         if (!file) {
-            alert("Bitte wählen Sie zuerst eine Datei aus.");
+            setImportStatus('error');
+            setImportMessage('Bitte wählen Sie zuerst eine Datei aus.');
             return;
         }
-        setConfirmDialog({ isOpen: false }); 
         setConfirmDialog({ isOpen: true });
     };
 
@@ -122,8 +128,8 @@ export default function ImportExportManager({ isOpen, onClose, activeNodeId }) {
             setImportMessage(resp.message || 'Import erfolgreich!');
 
             if (!isAppend) {
-                localStorage.removeItem('fontis_activeNodeId');
-                localStorage.removeItem('fontis_currentRecordIndex');
+                safeStorage.removeItem('fontis_activeNodeId');
+                safeStorage.removeItem('fontis_currentRecordIndex');
             }
 
             // Reload the app to reflect new data after a short delay

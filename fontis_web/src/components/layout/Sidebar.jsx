@@ -36,7 +36,7 @@ const Sidebar = ({
         e.preventDefault();
         const draggedId = e.dataTransfer.getData('text/plain');
         if (draggedId) {
-             onMoveNode(draggedId, 'root');
+             onMoveNode(draggedId, 'root', 'inside');
         }
     };
 

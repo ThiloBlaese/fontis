@@ -4,7 +4,7 @@ import threading
 import time
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from fontis.app_config import (
@@ -51,11 +51,16 @@ def get_system_database_info():
 
 @router.post("/api/system/database/select")
 def select_database(req: SelectDbRequest, background_tasks: BackgroundTasks):
-    res = set_active_db_path(
-        req.db_path,
-        create_if_missing=req.create_if_missing,
-        archive_name=req.archive_name or "Mein Archiv",
-    )
+    try:
+        res = set_active_db_path(
+            req.db_path,
+            create_if_missing=req.create_if_missing,
+            archive_name=req.archive_name or "Mein Archiv",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except OSError as oe:
+        raise HTTPException(status_code=400, detail=f"Dateizugriff fehlgeschlagen: {oe}")
     background_tasks.add_task(ensure_recent_backup)
     return res
 
@@ -126,6 +131,7 @@ def get_current_archive_info(
 ):
     db_path = get_archive_db_path()
     archive_name = os.path.splitext(os.path.basename(db_path))[0]
+    mgr = None
     try:
         mgr = DBManager(db_path)
         roots = mgr.get_children(None)
@@ -133,6 +139,9 @@ def get_current_archive_info(
             archive_name = roots[0].get("label", archive_name)
     except Exception:
         pass
+    finally:
+        if mgr is not None:
+            mgr.close()
 
     lock_info = check_db_lock(db_path)
     return {

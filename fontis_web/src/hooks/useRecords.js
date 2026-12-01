@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { fetchNodeRecords, updateNodeRecords as apiUpdateNodeRecords } from '../api';
+import { safeStorage } from '../utils/storage';
 
 export function incrementSignature(sig) {
     if (!sig || typeof sig !== 'string') return '';
@@ -19,15 +20,19 @@ export const useRecords = (activeNodeId, isLoaded, layoutFields = []) => {
     const [isLoading, setIsLoading] = useState(false);
     const recordsRef = useRef(records);
     const targetRecordIndexRef = useRef(null);
+    const loadSeqRef = useRef(0);
+    const saveSeqRef = useRef(0);
 
     useEffect(() => {
         recordsRef.current = records;
     }, [records]);
 
     const loadRecords = useCallback(async (nodeId) => {
+        const reqSeq = ++loadSeqRef.current;
         setIsLoading(true);
         try {
             const data = await fetchNodeRecords(nodeId);
+            if (reqSeq !== loadSeqRef.current) return;
             const initialRecords = data && data.length > 0 ? data : [{}];
             setRecords(initialRecords);
 
@@ -39,11 +44,14 @@ export const useRecords = (activeNodeId, isLoaded, layoutFields = []) => {
                 setCurrentRecordIndex(0);
             }
         } catch (err) {
+            if (reqSeq !== loadSeqRef.current) return;
             console.error("Failed to fetch records", err);
             setRecords([{}]);
             setCurrentRecordIndex(0);
         } finally {
-            setIsLoading(false);
+            if (reqSeq === loadSeqRef.current) {
+                setIsLoading(false);
+            }
         }
     }, []);
 
@@ -51,6 +59,7 @@ export const useRecords = (activeNodeId, isLoaded, layoutFields = []) => {
         if (activeNodeId) {
             loadRecords(activeNodeId);
         } else {
+            loadSeqRef.current += 1;
             setRecords([{}]);
             setCurrentRecordIndex(0);
         }
@@ -58,17 +67,23 @@ export const useRecords = (activeNodeId, isLoaded, layoutFields = []) => {
 
     useEffect(() => {
         if (isLoaded && activeNodeId) {
-            localStorage.setItem('fontis_currentRecordIndex', currentRecordIndex);
+            safeStorage.setItem('fontis_currentRecordIndex', currentRecordIndex);
         }
     }, [currentRecordIndex, isLoaded, activeNodeId]);
 
     const updateRecords = async (newRecords) => {
+        if (!activeNodeId) return null;
+        const reqSeq = ++saveSeqRef.current;
+        const targetNode = activeNodeId;
         try {
-            const updated = await apiUpdateNodeRecords(activeNodeId, newRecords);
+            const updated = await apiUpdateNodeRecords(targetNode, newRecords);
             if (updated && Array.isArray(updated)) {
-                setRecords(updated);
+                if (reqSeq === saveSeqRef.current) {
+                    setRecords(updated);
+                }
                 return updated;
             }
+            return null;
         } catch (err) {
             console.error("Failed to save records", err);
             throw err;
@@ -86,8 +101,10 @@ export const useRecords = (activeNodeId, isLoaded, layoutFields = []) => {
     const handleNewRecord = async () => {
         let newRecord = {};
         
-        // Find if there is a "Signatur" field in the layout
-        const signatureField = layoutFields.find(f => f && f.label && f.label.toUpperCase() === 'SIGNATUR');
+        // Find a "Signatur" field (prefer exact match, fallback to substring match like DraggableField & backend)
+        const signatureField =
+            layoutFields.find(f => f && f.label && f.label.trim().toUpperCase() === 'SIGNATUR') ||
+            layoutFields.find(f => f && f.label && f.label.trim().toUpperCase().includes('SIGNATUR'));
         if (signatureField && records.length > 0) {
             const lastRecord = records[records.length - 1];
             const prevSignature = lastRecord[signatureField.id];

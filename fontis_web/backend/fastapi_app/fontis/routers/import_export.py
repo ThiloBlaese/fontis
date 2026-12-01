@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Dict, Optional
 
@@ -52,13 +53,14 @@ def import_database_json(
     current_user: dict = Depends(check_bearbeiter),
 ):
     """Imports a JSON export, either replacing or appending to the current database."""
-    if not file.filename.lower().endswith(".json"):
+    if not (file.filename or "").lower().endswith(".json"):
         raise HTTPException(status_code=400, detail="Must upload a .json file.")
 
     _create_pre_import_backup(backup_service, f"JSON Import (append={append})")
 
     try:
-        data = json.loads(file.file.read())
+        raw_bytes = file.file.read()
+        data = json.loads(raw_bytes.decode("utf-8-sig"))
         db_manager.import_data(
             data,
             append=append,
@@ -68,7 +70,7 @@ def import_database_json(
         )
         msg = "Daten wurden erfolgreich angehängt." if append else "Datenbank wurde erfolgreich ersetzt."
         return {"status": "ok", "message": msg}
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON file.")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -102,7 +104,7 @@ def import_database_csv(
     current_user: dict = Depends(check_bearbeiter),
 ):
     """Imports a CSV file, replacing or appending to the current database or selected node."""
-    if not file.filename.lower().endswith(".csv"):
+    if not (file.filename or "").lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Must upload a .csv file.")
 
     _create_pre_import_backup(backup_service, f"CSV Import (append={append}, node_id={node_id})")
@@ -220,7 +222,7 @@ def import_database_ead(
     current_user: dict = Depends(check_bearbeiter),
 ):
     """Imports an EAD XML file, replacing or appending to the current database."""
-    if not file.filename.lower().endswith(".xml"):
+    if not (file.filename or "").lower().endswith(".xml"):
         raise HTTPException(status_code=400, detail="Must upload a .xml file.")
 
     try:
@@ -231,7 +233,11 @@ def import_database_ead(
     _create_pre_import_backup(backup_service, f"EAD XML Import (append={append})")
 
     try:
-        content = file.file.read().decode("utf-8")
+        raw_content = file.file.read()
+        try:
+            content = raw_content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            content = raw_content.decode("latin-1")
         parsed_data = parse_ead_xml(content, mapping_dict)
         db_manager.import_data(
             parsed_data,
@@ -246,6 +252,9 @@ def import_database_ead(
             else "Datenbank wurde erfolgreich aus EAD XML wiederhergestellt."
         )
         return {"status": "ok", "message": msg}
+    except ET.ParseError as pe:
+        logger.error(f"XML parse error during EAD import: {pe}")
+        raise HTTPException(status_code=400, detail=f"Ungültige XML-Datei: {pe}")
     except ValueError as ve:
         logger.error(f"Validation error during EAD import: {ve}")
         raise HTTPException(status_code=400, detail=str(ve))

@@ -33,7 +33,10 @@ export default function FindbuchManager({ isOpen, onClose, activeNodeId }) {
             
             const response = await fetch(`/api/export/pdf${queryString}`);
             
-            if (!response.ok) throw new Error('PDF Export fehlgeschlagen');
+            if (!response.ok) {
+                const errBody = await response.json().catch(() => ({}));
+                throw new Error(errBody.detail || 'PDF Export fehlgeschlagen');
+            }
             const blob = await response.blob();
             const filename = `findbuch_${new Date().toISOString().split('T')[0]}.pdf`;
 

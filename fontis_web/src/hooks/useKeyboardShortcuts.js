@@ -134,7 +134,10 @@ export const createKeyDownHandler = (getConfig) => (e) => {
 
 export const useKeyboardShortcuts = (config) => {
     const configRef = useRef(config);
-    configRef.current = config;
+
+    useEffect(() => {
+        configRef.current = config;
+    });
 
     useEffect(() => {
         const handleKeyDown = createKeyDownHandler(() => configRef.current);

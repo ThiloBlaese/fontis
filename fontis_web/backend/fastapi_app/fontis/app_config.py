@@ -4,8 +4,9 @@ import socket
 import getpass
 import time
 import logging
+import sqlite3
 import sqlite_utils
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from fontis.migration import ensure_schema, migrate_db
 
 logger = logging.getLogger("fontis_config")
@@ -98,32 +99,62 @@ def release_db_lock(db_path: str):
     except Exception as e:
         logger.warning(f"Could not remove lock file {lock_file}: {e}")
 
+def _validate_sqlite_file(db_path: str) -> None:
+    """Verifies that an existing file is a readable SQLite database (or 0-byte empty file)."""
+    if not os.path.isfile(db_path):
+        raise ValueError(f"Die angegebene Datenbankdatei existiert nicht: {db_path}")
+    if os.path.getsize(db_path) > 0:
+        with open(db_path, "rb") as f:
+            header = f.read(16)
+        if header != b"SQLite format 3\x00":
+            raise ValueError("Die ausgewählte Datei ist keine gültige SQLite-Datenbank.")
+    try:
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA schema_version;").fetchone()
+        conn.close()
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(f"Die Datenbankdatei ist beschädigt oder nicht lesbar: {exc}") from exc
+
+
 def init_archive_database(db_path: str, archive_name: str = "Mein Archiv"):
     """
     Ensures the SQLite database file exists, has all tables & FTS,
     and has at least one root node if brand new.
     """
+    if os.path.isdir(db_path):
+        raise ValueError(f"Der angegebene Pfad ist ein Verzeichnis, keine Datei: {db_path}")
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
     is_new = not os.path.exists(db_path) or os.path.getsize(db_path) == 0
 
     db = sqlite_utils.Database(db_path)
-    ensure_schema(db)
-    migrate_db(db_path)
+    try:
+        ensure_schema(db)
+        migrate_db(db_path)
 
-    if is_new or db["nodes"].count == 0:
-        db["nodes"].insert({
-            "id": "root_main",
-            "parent_id": None,
-            "label": archive_name,
-            "is_open": 1,
-            "sort_order": 0,
-            "layout_config": "[]"
-        })
-        logger.info(f"Initialized new archive database at {db_path} with root node '{archive_name}'")
+        if is_new or db["nodes"].count == 0:
+            db["nodes"].insert({
+                "id": "root_main",
+                "parent_id": None,
+                "label": archive_name,
+                "is_open": 1,
+                "sort_order": 0,
+                "layout_config": "[]"
+            })
+            logger.info(f"Initialized new archive database at {db_path} with root node '{archive_name}'")
+    finally:
+        db.close()
 
 def set_active_db_path(new_path: str, create_if_missing: bool = True, archive_name: str = "Mein Archiv") -> Dict[str, Any]:
-    abs_path = os.path.abspath(new_path)
+    if not new_path or not new_path.strip():
+        raise ValueError("Kein Datenbankpfad angegeben.")
+    abs_path = os.path.abspath(os.path.expanduser(new_path.strip()))
+    if os.path.isdir(abs_path):
+        raise ValueError(f"Der angegebene Pfad ist ein Verzeichnis, keine Datenbankdatei: {abs_path}")
+
     if create_if_missing:
+        init_archive_database(abs_path, archive_name=archive_name)
+    else:
+        _validate_sqlite_file(abs_path)
         init_archive_database(abs_path, archive_name=archive_name)
     
     cfg = load_config()

@@ -15,9 +15,9 @@ class CloudDBManager:
         db_dir = os.path.dirname(db_path)
         os.makedirs(db_dir, exist_ok=True)
 
-        # Self-healing permissions: If we are running as root (e.g. in Docker), 
+        # Self-healing permissions: If we are running as root (e.g. in Docker on Unix),
         # ensure the directory and DB file are writable so SQLite can create WAL/SHM files.
-        if os.getuid() == 0:
+        if hasattr(os, "getuid") and os.getuid() == 0:
             try:
                 os.chmod(db_dir, 0o777)
                 if os.path.exists(db_path):
@@ -29,6 +29,13 @@ class CloudDBManager:
         conn.execute("PRAGMA journal_mode=WAL;")
         self.db = sqlite_utils.Database(conn)
         self.ensure_schema()
+
+    def close(self) -> None:
+        if getattr(self, "db", None) is not None:
+            try:
+                self.db.close()
+            except Exception:
+                pass
 
     def ensure_schema(self):
         # Folders Table

@@ -36,16 +36,19 @@ const FormCanvas = ({
     // Get the effective node ID, favoring the explicit prop or current activeNode object
     const effectiveNodeId = activeNodeId || activeNode?.id;
 
-    // Calculate unique values for each field across all records to use as suggestions
+    // Calculate unique values only for fields with selection lists enabled (avoids O(N*M) work per keystroke)
     const fieldSuggestions = React.useMemo(() => {
         const suggestions = {};
-        if (!records || records.length === 0) return suggestions;
+        if (!records || records.length === 0 || !layoutFields || layoutFields.length === 0) {
+            return suggestions;
+        }
 
         layoutFields.forEach(field => {
+            if (!field || !field.isSelectionList) return;
             const values = new Set();
             records.forEach(record => {
                 const val = record[field.id];
-                if (val && typeof val === 'string' && val.trim() !== '') {
+                if (val && typeof val === 'string' && val.trim() !== '' && !val.startsWith('asset:')) {
                     values.add(val.trim());
                 }
             });
@@ -61,10 +64,16 @@ const FormCanvas = ({
 
     const searchPreviewFieldId = React.useMemo(() => {
         if (!layoutFields || layoutFields.length === 0) return null;
-        // Prioritize explicit title/subject special fields
+        // Prioritize explicit title/subject special fields (aligned with backend search_service.py)
         const titleField = layoutFields.find(f => {
             const label = (f.label || '').trim().toUpperCase();
-            return label.includes('TITEL') || label.includes('BETREFF') || label.includes('BEZEICHNUNG');
+            return (
+                label.includes('TITEL') ||
+                label.includes('BETREFF') ||
+                label.includes('BEZEICHNUNG') ||
+                label.includes('NAME DER EINRICHTUNG') ||
+                label === 'NAME'
+            );
         });
         if (titleField) return titleField.id;
         // Fallback to top-left field

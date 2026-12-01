@@ -35,7 +35,9 @@ class NodeMixin:
         result = []
         for r in rows:
             has_children = self.db["nodes"].count_where("parent_id = ?", [r["id"]]) > 0
-            record_count = len(self.get_records(r["id"]))
+            record_count = self.db.execute(
+                "SELECT COUNT(*) FROM records WHERE node_id = ?", [r["id"]]
+            ).fetchone()[0]
             result.append({
                 "id": r["id"],
                 "label": r["label"],
@@ -64,7 +66,9 @@ class NodeMixin:
         """Returns the path from root to the given node (inclusive)."""
         path = []
         current_id = node_id
-        while current_id:
+        visited = set()
+        while current_id and current_id not in visited:
+            visited.add(current_id)
             try:
                 node = self.db["nodes"].get(current_id)
                 path.insert(0, {
@@ -76,6 +80,21 @@ class NodeMixin:
             except sqlite_utils.db.NotFoundError:
                 break
         return path
+
+    def _is_descendant(self, potential_descendant_id: str, ancestor_id: str) -> bool:
+        """Returns True if potential_descendant_id is equal to or a descendant of ancestor_id."""
+        current_id = potential_descendant_id
+        visited = set()
+        while current_id and current_id not in visited:
+            if current_id == ancestor_id:
+                return True
+            visited.add(current_id)
+            try:
+                node = self.db["nodes"].get(current_id)
+                current_id = normalize_parent_id(node.get("parent_id"))
+            except sqlite_utils.db.NotFoundError:
+                break
+        return False
 
     def create_node(
         self,
@@ -208,9 +227,11 @@ class NodeMixin:
                     else:
                         db_updates["parent_id"] = target_node.get("parent_id")
 
-        # Validate target parent for duplicate labels before modifying sort_order
+        # Validate target parent for cycles and duplicate labels before modifying sort_order
         if "parent_id" in db_updates:
             new_parent_id = normalize_parent_id(db_updates["parent_id"])
+            if new_parent_id and self._is_descendant(new_parent_id, node_id):
+                raise ValueError("Ein Bestand kann nicht in sich selbst oder einen eigenen Unterbestand verschoben werden.")
             db_updates["parent_id"] = new_parent_id
             current_node = self.get_node(node_id)
             if current_node:
@@ -256,9 +277,24 @@ class NodeMixin:
             self.db.execute(f"UPDATE nodes SET {columns} WHERE id = ?", values)
 
             if deleted_field_ids:
+                effective_label = db_updates.get("label", node_label)
                 self._cleanup_deleted_layout_fields(
-                    node_id, node_label, deleted_field_ids, updates["layoutFields"]
+                    node_id, effective_label, deleted_field_ids, updates["layoutFields"]
                 )
+            elif "label" in db_updates:
+                # Refresh FTS entries for records in this node so renamed node labels are searchable
+                node_after = self.get_node(node_id)
+                layout_after = node_after["layoutFields"] if node_after else []
+                for r in self.db["records"].rows_where("node_id = ?", [node_id]):
+                    try:
+                        rec_data = json.loads(r["data"])
+                        text_content = build_fts_text(db_updates["label"], rec_data, layout_after)
+                        self.db.execute(
+                            "UPDATE records_fts SET text_content = ? WHERE id = ?",
+                            [text_content, r["id"]],
+                        )
+                    except Exception:
+                        continue
 
     def delete_node_recursive(self, node_id: str) -> None:
         children = list(self.db["nodes"].rows_where("parent_id = ?", [node_id]))

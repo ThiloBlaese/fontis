@@ -2,7 +2,7 @@ import xml.etree.ElementTree as ET
 import json
 import uuid
 import time
-from typing import Dict, Any, List
+from typing import Dict, Any
 
 def build_ead_tree(node, records_by_node, nodes_by_parent, mapping: Dict[str, str], ead_parent: ET.Element):
     """Recursively builds EAD <c> components from Fontis Web nodes."""
@@ -115,16 +115,59 @@ def generate_ead_xml(export_data: Dict[str, Any], mapping: Dict[str, str]) -> st
             unittitle = ET.SubElement(did, "unittitle")
             unittitle.text = node.get("label", "Unbenannt")
             
-            id_to_label = {f.get("id"): f.get("label", f.get("id")) for f in node.get("layoutFields", [])}
+            layout_fields = node.get("layoutFields", []) or []
+            id_to_label = {
+                f.get("id"): f.get("label", f.get("id"))
+                for f in layout_fields
+                if isinstance(f, dict) and f.get("id")
+            }
+            label_to_id = {
+                str(f.get("label", "")).strip().lower(): f.get("id")
+                for f in layout_fields
+                if isinstance(f, dict) and f.get("id") and f.get("label")
+            }
+
+            def resolve_field_key(r_data: Dict[str, Any], mapped_name: str, fallback_keywords=()) -> str:
+                if not mapped_name:
+                    return ""
+                if mapped_name in r_data:
+                    return mapped_name
+                mapped_lower = mapped_name.strip().lower()
+                if mapped_lower in label_to_id:
+                    return label_to_id[mapped_lower]
+                # Substring match on layoutFields labels (e.g. "titel" -> "Betreff / Urkundentitel")
+                for lbl_lower, fid in label_to_id.items():
+                    if mapped_lower in lbl_lower and str(r_data.get(fid, "")).strip():
+                        return fid
+                # Standard Fontis field aliases (e.g. default "titel" -> "Betreff" / "Bezeichnung" / "Name der Einrichtung")
+                for kw in fallback_keywords:
+                    for lbl_lower, fid in label_to_id.items():
+                        if (kw == lbl_lower or (kw != "name" and kw in lbl_lower)) and str(r_data.get(fid, "")).strip():
+                            return fid
+                # Case-insensitive key fallback when layoutFields is empty
+                for k in r_data:
+                    if str(k).strip().lower() == mapped_lower:
+                        return k
+                return mapped_name
             
             for i, r_data in enumerate(node.get("records", [])):
-                if not r_data: continue 
+                if not r_data or not isinstance(r_data, dict):
+                    continue
+                # Skip records with no meaningful content
+                if not any(str(v).strip() for k, v in r_data.items() if k != "id" and v is not None):
+                    continue
                 rec_c = ET.SubElement(c_elem, "c", level="file")
                 rec_did = ET.SubElement(rec_c, "did")
                 
-                title_val = r_data.get(mapping.get("unittitle", ""))
-                id_val = r_data.get(mapping.get("unitid", ""))
-                date_val = r_data.get(mapping.get("unitdate", ""))
+                raw_title_map = mapping.get("unittitle", "")
+                title_fallbacks = ("titel", "betreff", "bezeichnung", "name der einrichtung", "name") if raw_title_map.strip().lower() in ("titel", "betreff") else ()
+                title_key = resolve_field_key(r_data, raw_title_map, fallback_keywords=title_fallbacks)
+                id_key = resolve_field_key(r_data, mapping.get("unitid", ""))
+                date_key = resolve_field_key(r_data, mapping.get("unitdate", ""))
+
+                title_val = r_data.get(title_key)
+                id_val = r_data.get(id_key)
+                date_val = r_data.get(date_key)
                 
                 if title_val:
                     ut = ET.SubElement(rec_did, "unittitle")
@@ -141,8 +184,11 @@ def generate_ead_xml(export_data: Dict[str, Any], mapping: Dict[str, str]) -> st
                     udate = ET.SubElement(rec_did, "unitdate")
                     udate.text = str(date_val)
                     
-                mapped_keys = {mapping.get("unittitle"), mapping.get("unitid"), mapping.get("unitdate")}
-                unmapped_data = {k: v for k, v in r_data.items() if k not in mapped_keys and str(v).strip() and k in id_to_label}
+                mapped_keys = {title_key, id_key, date_key, "id"}
+                unmapped_data = {
+                    k: v for k, v in r_data.items()
+                    if k not in mapped_keys and v is not None and str(v).strip() and (not id_to_label or k in id_to_label)
+                }
                 
                 if unmapped_data:
                     odd = ET.SubElement(rec_c, "odd")
@@ -158,7 +204,7 @@ def generate_ead_xml(export_data: Dict[str, Any], mapping: Dict[str, str]) -> st
     traverse_frontend_tree(export_data.get("treeData", []), dsc)
     
     ET.indent(ead, space="  ", level=0)
-    return ET.tostring(ead, encoding="unicode", method="xml")
+    return ET.tostring(ead, encoding="unicode", method="xml", xml_declaration=True)
 
 def parse_ead_xml(xml_content: str, mapping: Dict[str, str]) -> Dict[str, Any]:
     """Parses an EAD XML string back into Fontis Web export data structure."""

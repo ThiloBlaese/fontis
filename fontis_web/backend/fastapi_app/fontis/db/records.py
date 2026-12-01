@@ -78,16 +78,7 @@ class RecordMixin:
                 raise ValueError(f"Aktion überschreitet das Datensatz-Limit von {max_records}.")
 
         with self.db.conn:
-            old_ids = [
-                r[0]
-                for r in self.db.execute(
-                    "SELECT id FROM records WHERE node_id = ?", [node_id]
-                ).fetchall()
-            ]
-            if old_ids:
-                placeholders = ",".join(["?"] * len(old_ids))
-                self.db.execute(f"DELETE FROM records_fts WHERE id IN ({placeholders})", old_ids)
-
+            self.db.execute("DELETE FROM records_fts WHERE node_id = ?", [node_id])
             self.db["records"].delete_where("node_id = ?", [node_id])
 
             node_label, layout_fields = self._get_node_label_and_layout(node_id)
@@ -120,10 +111,9 @@ class RecordMixin:
 
             if recs_to_ins:
                 self.db["records"].insert_all(recs_to_ins)
-                self.db.execute(
-                    "INSERT INTO records_fts (id, text_content, node_id) VALUES "
-                    + ",".join(["(?, ?, ?)"] * len(fts_to_ins)),
-                    [x for item in fts_to_ins for x in item],
+                self.db.conn.executemany(
+                    "INSERT INTO records_fts (id, text_content, node_id) VALUES (?, ?, ?)",
+                    fts_to_ins,
                 )
 
         self.sync_node_assets(node_id)

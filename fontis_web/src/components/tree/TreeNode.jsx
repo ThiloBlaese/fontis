@@ -1,6 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
-    ChevronDown,
     ChevronRight,
     Folder,
     FolderOpen,
@@ -24,15 +23,10 @@ const TreeNode = ({
     isEditMode
 }) => {
     const isRenaming = renamingNodeId === node.id;
-    const [editValue, setEditValue] = useState(node.label);
+    const [draftValue, setDraftValue] = useState(null);
+    const editValue = draftValue !== null ? draftValue : node.label;
     const [isIndexing, setIsIndexing] = useState(false);
     const [dropPosition, setDropPosition] = useState(null); // 'top', 'middle', 'bottom'
-
-    useEffect(() => {
-        if (isRenaming) {
-            setEditValue(node.label);
-        }
-    }, [isRenaming, node.label]);
 
     React.useEffect(() => {
         if (!node.isRoot) return;
@@ -44,8 +38,8 @@ const TreeNode = ({
                     const data = await res.json();
                     setIsIndexing(data.isIndexing);
                 }
-            } catch (e) {
-                // console.error(e); 
+            } catch {
+                // Ignore transient polling errors
             }
         };
 
@@ -56,8 +50,10 @@ const TreeNode = ({
     }, [node.isRoot]);
 
     const handleSave = () => {
-        if (editValue.trim()) {
-            onRename(node.id, editValue);
+        const trimmed = editValue.trim();
+        setDraftValue(null);
+        if (trimmed) {
+            onRename(node.id, trimmed);
         } else {
             onRenameCancel();
         }
@@ -66,7 +62,7 @@ const TreeNode = ({
     const handleKeyDown = (e) => {
         if (e.key === 'Enter') handleSave();
         if (e.key === 'Escape') {
-            setEditValue(node.label);
+            setDraftValue(null);
             onRenameCancel();
         }
     };
@@ -190,7 +186,7 @@ const TreeNode = ({
                             autoFocus
                             type="text"
                             value={editValue}
-                            onChange={(e) => setEditValue(e.target.value)}
+                            onChange={(e) => setDraftValue(e.target.value)}
                             onKeyDown={handleKeyDown}
                             onBlur={handleSave}
                             onClick={(e) => e.stopPropagation()}

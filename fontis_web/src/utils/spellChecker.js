@@ -79,21 +79,25 @@ class SpellCheckerService {
                                 this.spellDe.add(clean);
                                 this.spellDe.add(clean.toLowerCase());
                                 this.spellDe.add(titleCase);
-                            } catch (_) {}
+                            } catch {
+                                // Ignore nspell runtime errors
+                            }
                         }
                         if (this.spellEn) {
                             try {
                                 this.spellEn.add(clean);
                                 this.spellEn.add(clean.toLowerCase());
                                 this.spellEn.add(titleCase);
-                            } catch (_) {}
+                            } catch {
+                                // Ignore nspell runtime errors
+                            }
                         }
                     });
                     this.saveCustomWords();
                     this.notifyListeners();
                 }
             }
-        } catch (e) {
+        } catch {
             // Ignore if backend is currently unreachable
         }
     }
@@ -143,7 +147,7 @@ class SpellCheckerService {
                     body: JSON.stringify({ word: clean })
                 });
             }
-        } catch (e) {
+        } catch {
             // Silently ignore network failures (offline / tests)
         }
     }
@@ -162,7 +166,7 @@ class SpellCheckerService {
                     method: 'DELETE'
                 });
             }
-        } catch (e) {
+        } catch {
             // Silently ignore network failures (offline / tests)
         }
     }
@@ -200,18 +204,18 @@ class SpellCheckerService {
                 this.spell = this.spellDe;
                 // Add whitelisted terms
                 DEFAULT_WHITELIST.forEach(w => {
-                    try { this.spellDe.add(w); } catch (_) {}
+                    try { this.spellDe.add(w); } catch { /* ignore */ }
                 });
                 // Add user custom words
                 this.customWords.forEach(w => {
-                    try { this.spellDe.add(w); } catch (_) {}
+                    try { this.spellDe.add(w); } catch { /* ignore */ }
                 });
             }
 
             if (affEnText && dicEnText) {
                 this.spellEn = nspell(affEnText, dicEnText);
                 this.customWords.forEach(w => {
-                    try { this.spellEn.add(w); } catch (_) {}
+                    try { this.spellEn.add(w); } catch { /* ignore */ }
                 });
             }
 
@@ -330,7 +334,7 @@ class SpellCheckerService {
                 }
             }
             return unique.slice(0, 5);
-        } catch (e) {
+        } catch {
             return [];
         }
     }

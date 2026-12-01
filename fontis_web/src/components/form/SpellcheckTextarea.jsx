@@ -85,7 +85,7 @@ const SpellcheckTextarea = ({
     }, [spellPopup]);
 
     const spellingErrors = useMemo(() => {
-        if (!spellCheckEnabled) return [];
+        if (!spellCheckEnabled || spellVersion < 0) return [];
         return spellChecker.findErrors(currentValue);
     }, [currentValue, spellCheckEnabled, spellVersion]);
 

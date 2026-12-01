@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { GripVertical, ChevronLeft, ChevronRight, Hash, FilePlus, Search } from 'lucide-react';
+import { safeStorage } from '../../utils/storage';
 
 const STORAGE_POS_KEY = 'fontis_toolbar_pos';
 
@@ -38,14 +39,14 @@ const FloatingToolbar = ({
 
   const [position, setPosition] = useState(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_POS_KEY);
+      const saved = safeStorage.getItem(STORAGE_POS_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
           return clampPosition(parsed.x, parsed.y);
         }
       }
-    } catch (_) {
+    } catch {
       // Ignore storage errors
     }
     return getDefaultPosition();
@@ -91,8 +92,8 @@ const FloatingToolbar = ({
   useEffect(() => {
     if (!isDragging) {
       try {
-        localStorage.setItem(STORAGE_POS_KEY, JSON.stringify(position));
-      } catch (_) {
+        safeStorage.setItem(STORAGE_POS_KEY, JSON.stringify(position));
+      } catch {
         // Ignore storage errors
       }
     }

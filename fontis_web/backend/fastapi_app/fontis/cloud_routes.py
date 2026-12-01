@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 import shutil
 import logging
@@ -15,11 +16,37 @@ mimetypes.add_type("video/ogg", ".ogv")
 mimetypes.add_type("video/mp4", ".m4v")
 
 try:
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF >= 1.24
 except ImportError:
-    fitz = None
+    try:
+        import fitz  # Legacy fallback
+    except ImportError:
+        fitz = None
 
 logger = logging.getLogger("fontis_media_routes")
+
+_WINDOWS_FORBIDDEN_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _sanitize_upload_filename(raw_name: Optional[str]) -> str:
+    """Strips directory components (both POSIX and Windows) and normalizes unsafe characters."""
+    if not raw_name:
+        return ""
+    # Split on both '/' and '\' to prevent path traversal on either OS
+    base = re.split(r"[/\\]", raw_name)[-1].strip()
+    # Replace Windows-forbidden characters, control characters, and asset delimiter sequences ('|', ';;')
+    base = _WINDOWS_FORBIDDEN_CHARS.sub("_", base).replace(";;", "_")
+    return base.strip(" .")
+
+
+def _safe_storage_filename(display_name: str) -> str:
+    """Builds a Windows-safe, path-length-bounded unique storage filename."""
+    stem, ext = os.path.splitext(display_name)
+    safe_stem = _WINDOWS_FORBIDDEN_CHARS.sub("_", stem).strip(" .") or "file"
+    # Keep filenames compact to avoid Windows MAX_PATH issues
+    safe_stem = safe_stem[:80]
+    safe_ext = _WINDOWS_FORBIDDEN_CHARS.sub("", ext).lower()[:16]
+    return f"{uuid.uuid4()}_{safe_stem}{safe_ext}"
 
 ALLOWED_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".tiff", ".tif",  # Images
@@ -38,10 +65,14 @@ def get_digitalisate_dir() -> str:
     return digitalisate_dir
 
 
-def get_cloud_db_manager() -> CloudDBManager:
+def get_cloud_db_manager():
     digitalisate_dir = get_digitalisate_dir()
     db_path = os.path.join(digitalisate_dir, "digitalisate.db")
-    return CloudDBManager(db_path)
+    mgr = CloudDBManager(db_path)
+    try:
+        yield mgr
+    finally:
+        mgr.close()
 
 
 def get_storage_path() -> str:
@@ -73,14 +104,18 @@ async def upload_file(
     storage_path: str = Depends(get_storage_path)
 ):
     """Uploads a digital asset and stores it in the local file system and metadata DB."""
-    file_ext = os.path.splitext(file.filename)[1].lower()
+    display_name = _sanitize_upload_filename(file.filename)
+    if not display_name:
+        raise HTTPException(status_code=400, detail="Dateiname fehlt.")
+
+    file_ext = os.path.splitext(display_name)[1].lower()
     if file_ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
             detail=f"Dateityp {file_ext} ist nicht erlaubt. Unterstützt: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
         )
 
-    storage_filename = f"{uuid.uuid4()}_{file.filename}"
+    storage_filename = _safe_storage_filename(display_name)
     target_path = os.path.join(storage_path, storage_filename)
 
     try:
@@ -91,6 +126,7 @@ async def upload_file(
 
     thumbnail_id = None
     if file_ext == ".pdf" and fitz:
+        doc = None
         try:
             doc = fitz.open(target_path)
             if len(doc) > 0:
@@ -100,15 +136,20 @@ async def upload_file(
                 thumb_path = os.path.join(storage_path, thumb_filename)
                 pix.save(thumb_path)
                 thumbnail_id = thumb_filename
-            doc.close()
         except Exception as e:
             logger.error(f"PDF-Vorschaubild konnte nicht erzeugt werden: {e}")
+        finally:
+            if doc is not None:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
 
     file_size = os.path.getsize(target_path)
     return cloud_db.add_file(
-        name=file.filename,
+        name=display_name,
         size=file_size,
-        mime_type=file.content_type,
+        mime_type=file.content_type or "application/octet-stream",
         storage_path=storage_filename,
         folder_id=folder_id,
         thumbnail_id=thumbnail_id

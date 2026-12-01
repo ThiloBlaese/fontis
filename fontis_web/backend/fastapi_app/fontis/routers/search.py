@@ -32,6 +32,7 @@ def search(
         offset=offset,
         mode=mode,
         lowest_level_only=lowest_level_only,
+        root_node_id=root_node_id,
     )
 
 

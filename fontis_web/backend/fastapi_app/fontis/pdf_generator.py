@@ -1,7 +1,7 @@
-import json
 import datetime
 import re
 from fpdf import FPDF
+from fpdf.enums import XPos, YPos
 from typing import List, Dict, Any
 
 def format_digitalisate(val: str) -> str:
@@ -76,10 +76,13 @@ class FindbuchPDF(FPDF):
             args = tuple(args)
         return super().write(*args, **kwargs)
 
+    def get_string_width(self, s, *args, **kwargs):
+        return super().get_string_width(clean_pdf_text(s), *args, **kwargs)
+
     def __init__(self, archiv_name="Archiv"):
         super().__init__()
         self.archiv_name = archiv_name
-        self.set_title(f"Findbuch - {archiv_name}")
+        self.set_title(clean_pdf_text(f"Findbuch - {archiv_name}"))
         self.set_author("Fontis Web")
         
         # Archival Corporate Design Palette (Fontis Blue, Slate & Gray)
@@ -191,7 +194,7 @@ class FindbuchGenerator:
         # Subtitle
         self.pdf.set_font("helvetica", "B", 14)
         self.pdf.set_text_color(*self.pdf.color_primary)
-        self.pdf.cell(0, 10, "F I N D B U C H", align="C", ln=True)
+        self.pdf.cell(0, 10, "F I N D B U C H", align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         
         # Bottom imprint & metadata
         self.pdf.set_y(245)
@@ -202,13 +205,13 @@ class FindbuchGenerator:
         self.pdf.set_text_color(*self.pdf.color_gray)
         self.pdf.set_font("helvetica", "", 10)
         date_str = datetime.datetime.now().strftime("%d.%m.%Y")
-        self.pdf.cell(0, 6, f"Erstellt am {date_str}", align="C", ln=True)
+        self.pdf.cell(0, 6, f"Erstellt am {date_str}", align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     def _add_toc(self):
         self.pdf.add_page()
         self.pdf.set_text_color(*self.pdf.color_dark)
         self.pdf.set_font("helvetica", "B", 16)
-        self.pdf.cell(0, 10, "Inhaltsverzeichnis", ln=True)
+        self.pdf.cell(0, 10, "Inhaltsverzeichnis", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         self.pdf.ln(2)
         
         self.pdf.set_draw_color(*self.pdf.color_primary)
@@ -224,12 +227,13 @@ class FindbuchGenerator:
                 self.pdf.set_font("helvetica", font_weight, font_size)
                 self.pdf.set_text_color(*self.pdf.color_dark)
                 
-                indent_str = "    " * level
+                effective_level = min(level, 10)
+                indent_str = "    " * effective_level
                 label = node.get("label", "")
                 page_num = str(self.node_pages.get(node["id"], "-"))
                 
-                # Truncate label if excessively long
-                max_label_len = 65 - (level * 4)
+                # Truncate label safely even for deeply nested hierarchies
+                max_label_len = max(15, 65 - (effective_level * 4))
                 display_label = label if len(label) <= max_label_len else label[:max_label_len - 3] + "..."
                 left_text = f"{indent_str}{display_label}"
                 
@@ -250,7 +254,7 @@ class FindbuchGenerator:
                 
                 self.pdf.set_font("helvetica", font_weight, font_size)
                 self.pdf.set_text_color(*self.pdf.color_dark)
-                self.pdf.cell(page_w, 7, page_num, border=0, align="R", ln=True)
+                self.pdf.cell(page_w, 7, page_num, border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
                 
                 if "children" in node and node["children"]:
                     render_toc_recursive(node["children"], level + 1)
@@ -280,7 +284,7 @@ class FindbuchGenerator:
                     crumb_str = " > ".join(breadcrumbs)
                     if len(crumb_str) > 85:
                         crumb_str = "..." + crumb_str[-82:]
-                    self.pdf.cell(0, 4, crumb_str, ln=True)
+                    self.pdf.cell(0, 4, crumb_str, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
                     self.pdf.ln(1)
 
                 # Node Title
@@ -298,17 +302,32 @@ class FindbuchGenerator:
                 
                 records = node.get("records", [])
                 layout_fields = node.get("layoutFields", [])
+                layout_field_ids = {f.get("id") for f in layout_fields if isinstance(f, dict) and f.get("id")}
                 
                 valid_records = []
                 for rec in records:
-                    if any(str(v).strip() for v in rec.values() if v is not None):
+                    if not isinstance(rec, dict):
+                        continue
+                    if layout_field_ids:
+                        has_content = any(
+                            str(rec.get(fid)).strip()
+                            for fid in layout_field_ids
+                            if rec.get(fid) is not None
+                        )
+                    else:
+                        has_content = any(
+                            str(v).strip()
+                            for k, v in rec.items()
+                            if k != "id" and v is not None
+                        )
+                    if has_content:
                         valid_records.append(rec)
                 
                 if not valid_records:
                     if not node.get("children"):
                          self.pdf.set_font("helvetica", "I", 9.5)
                          self.pdf.set_text_color(*self.pdf.color_gray)
-                         self.pdf.cell(0, 8, "Keine Datensätze in diesem Gliederungspunkt vorhanden.", ln=True)
+                         self.pdf.cell(0, 8, "Keine Datensätze in diesem Gliederungspunkt vorhanden.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
                 else:
                     # Pre-identify Schutzfrist/Sperrfrist field IDs
                     schutzfrist_field_ids = []
@@ -328,39 +347,50 @@ class FindbuchGenerator:
                                     record_is_blocked = True
                                     break
 
-                        with self.pdf.unbreakable() as pdf:
+                        def _render_record(pdf_target, idx=i, record=rec, blocked=record_is_blocked):
                             # Record Item Header / Index
-                            pdf.set_font("helvetica", "B", 9)
-                            pdf.set_text_color(*self.pdf.color_primary)
-                            pdf.cell(0, 5, f"Nr. {i+1}", ln=True, align="R")
-                            
-                            if record_is_blocked:
-                                pdf.set_font("helvetica", "I", 9)
-                                pdf.set_text_color(*self.pdf.color_gray)
-                                pdf.multi_cell(0, 5, "Dieser Eintrag ist aufgrund einer laufenden Schutzfrist für die Öffentlichkeit gesperrt.")
+                            pdf_target.set_font("helvetica", "B", 9)
+                            pdf_target.set_text_color(*self.pdf.color_primary)
+                            pdf_target.cell(0, 5, f"Nr. {idx+1}", align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+                            if blocked:
+                                pdf_target.set_font("helvetica", "I", 9)
+                                pdf_target.set_text_color(*self.pdf.color_gray)
+                                pdf_target.multi_cell(0, 5, "Dieser Eintrag ist aufgrund einer laufenden Schutzfrist für die Öffentlichkeit gesperrt.")
                             else:
                                 for field in layout_fields:
                                     field_id = field.get("id")
                                     field_label = field.get("label", "Feld")
-                                    value = rec.get(field_id)
-                                    
+                                    value = record.get(field_id)
+
                                     if value and str(value).strip():
                                         val_str = format_digitalisate(str(value))
                                         if not val_str:
                                             continue
-                                        pdf.set_font("helvetica", "B", 8.5)
-                                        pdf.set_text_color(*self.pdf.color_gray)
-                                        pdf.write(4.5, f"{field_label}: ")
-                                        pdf.set_text_color(*self.pdf.color_dark)
-                                        pdf.set_font("helvetica", "", 9)
-                                        pdf.multi_cell(0, 4.5, val_str)
-                            
+                                        pdf_target.set_font("helvetica", "B", 8.5)
+                                        pdf_target.set_text_color(*self.pdf.color_gray)
+                                        pdf_target.write(4.5, f"{field_label}: ")
+                                        pdf_target.set_text_color(*self.pdf.color_dark)
+                                        pdf_target.set_font("helvetica", "", 9)
+                                        pdf_target.multi_cell(0, 4.5, val_str)
+
                             # Clean Record Divider
-                            pdf.ln(2)
-                            pdf.set_draw_color(*self.pdf.color_border)
-                            pdf.set_line_width(0.2)
-                            pdf.cell(0, 0, "", ln=True, border="T")
-                            pdf.ln(2)
+                            pdf_target.ln(2)
+                            pdf_target.set_draw_color(*self.pdf.color_border)
+                            pdf_target.set_line_width(0.2)
+                            pdf_target.cell(0, 0, "", border="T", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                            pdf_target.ln(2)
+
+                        # Keep short/medium records together on one page, but allow very long
+                        # multi-page records to flow naturally without forcing a blank gap page.
+                        estimated_chars = 0 if record_is_blocked else sum(
+                            len(str(rec.get(f.get("id")) or "")) for f in layout_fields
+                        )
+                        if estimated_chars <= 1500:
+                            with self.pdf.unbreakable() as pdf:
+                                _render_record(pdf)
+                        else:
+                            _render_record(self.pdf)
 
                 if "children" in node and node["children"]:
                     next_breadcrumbs = breadcrumbs + [node.get("label", "")]

@@ -112,6 +112,8 @@ def update_node_records(
     try:
         db_manager.update_records(node_id, records, max_records=current_user.get("max_records"))
         return db_manager.get_records(node_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.error(f"Error in update_node_records on DB {db_manager.db_path}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -190,10 +192,14 @@ def link_asset(
     db_manager: DBManager = Depends(get_db_manager),
     current_user: dict = Depends(check_bearbeiter),
 ):
+    cloud_file_id = data.get("cloud_file_id")
+    label = data.get("label")
+    if not cloud_file_id or not label:
+        raise HTTPException(status_code=400, detail="cloud_file_id und label sind erforderlich.")
     asset_id = db_manager.add_asset(
         node_id,
-        data["cloud_file_id"],
-        data["label"],
+        cloud_file_id,
+        label,
         data.get("record_id"),
     )
     return {"id": asset_id, "status": "ok"}

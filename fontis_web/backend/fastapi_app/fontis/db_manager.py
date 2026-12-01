@@ -22,3 +22,10 @@ class DBManager(NodeMixin, RecordMixin, ImportExportMixin):
         conn = sqlite3.connect(db_path, check_same_thread=False, timeout=20.0)
         conn.execute("PRAGMA journal_mode=WAL;")
         self.db = sqlite_utils.Database(conn)
+
+    def close(self) -> None:
+        if getattr(self, "db", None) is not None:
+            try:
+                self.db.close()
+            except Exception:
+                pass

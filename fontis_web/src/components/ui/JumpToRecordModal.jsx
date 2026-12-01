@@ -1,23 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Hash, X } from 'lucide-react';
 
-const JumpToRecordModal = ({ isOpen, onClose, totalRecords = 1, currentRecordIndex = 0, onJump }) => {
-  const [targetNumber, setTargetNumber] = useState('');
+const JumpToRecordModalContent = ({ onClose, totalRecords, currentRecordIndex, onJump }) => {
+  const [targetNumber, setTargetNumber] = useState(() => (currentRecordIndex + 1).toString());
   const inputRef = useRef(null);
 
   useEffect(() => {
-    if (isOpen) {
-      setTargetNumber((currentRecordIndex + 1).toString());
-      setTimeout(() => {
-        if (inputRef.current) {
-          inputRef.current.focus();
-          inputRef.current.select();
-        }
-      }, 50);
-    }
-  }, [isOpen, currentRecordIndex]);
-
-  if (!isOpen) return null;
+    const timer = setTimeout(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        inputRef.current.select();
+      }
+    }, 50);
+    return () => clearTimeout(timer);
+  }, []);
 
   const handleSubmit = (e) => {
     e?.preventDefault();
@@ -91,6 +87,18 @@ const JumpToRecordModal = ({ isOpen, onClose, totalRecords = 1, currentRecordInd
         </form>
       </div>
     </div>
+  );
+};
+
+const JumpToRecordModal = ({ isOpen, onClose, totalRecords = 1, currentRecordIndex = 0, onJump }) => {
+  if (!isOpen) return null;
+  return (
+    <JumpToRecordModalContent
+      onClose={onClose}
+      totalRecords={totalRecords}
+      currentRecordIndex={currentRecordIndex}
+      onJump={onJump}
+    />
   );
 };
 

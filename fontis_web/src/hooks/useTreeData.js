@@ -6,7 +6,7 @@ import {
     deleteNode as apiDeleteNode
 } from '../api';
 
-export const useTreeData = (activeNodeId, setActiveNodeId) => {
+export const useTreeData = (activeNodeId, setActiveNodeId, onError = null) => {
     const [treeData, setTreeData] = useState([]);
 
     const updateActiveNodeData = useCallback((updates) => {
@@ -88,15 +88,39 @@ export const useTreeData = (activeNodeId, setActiveNodeId) => {
     const handleDeleteNode = async (nodeId) => {
         try {
             await apiDeleteNode(nodeId);
-            const deleteRecursive = (nodes) => nodes.filter(node => {
-                if (node.id === nodeId) return false;
-                if (node.children) node.children = deleteRecursive(node.children);
-                return true;
-            });
-            setTreeData(deleteRecursive([...treeData]));
-            if (activeNodeId === nodeId) setActiveNodeId(null);
+            const containsNodeId = (nodes, targetId) => {
+                for (const n of nodes || []) {
+                    if (n.id === targetId) return true;
+                    if (n.children && containsNodeId(n.children, targetId)) return true;
+                }
+                return false;
+            };
+            const findSubtree = (nodes, targetId) => {
+                for (const n of nodes || []) {
+                    if (n.id === targetId) return n;
+                    if (n.children) {
+                        const found = findSubtree(n.children, targetId);
+                        if (found) return found;
+                    }
+                }
+                return null;
+            };
+            const deletedSubtree = findSubtree(treeData, nodeId);
+            const activeWasDeleted =
+                activeNodeId === nodeId ||
+                (deletedSubtree && containsNodeId(deletedSubtree.children, activeNodeId));
+
+            const deleteRecursive = (nodes) =>
+                nodes
+                    .filter(node => node.id !== nodeId)
+                    .map(node =>
+                        node.children ? { ...node, children: deleteRecursive(node.children) } : node
+                    );
+            setTreeData(deleteRecursive(treeData));
+            if (activeWasDeleted) setActiveNodeId(null);
         } catch (err) {
             console.error("Failed to delete node", err);
+            if (onError) onError(`Fehler beim Löschen: ${err.message}`);
         }
     };
 
@@ -111,7 +135,8 @@ export const useTreeData = (activeNodeId, setActiveNodeId) => {
             setTreeData(renameRecursive(treeData));
         } catch (err) {
             console.error("Failed to rename node", err);
-            alert(`Fehler beim Umbenennen: ${err.message}`);
+            const msg = `Fehler beim Umbenennen: ${err.message}`;
+            if (onError) onError(msg);
         }
     };
 
@@ -127,7 +152,8 @@ export const useTreeData = (activeNodeId, setActiveNodeId) => {
             return true; 
         } catch (err) {
             console.error("Failed to move node", err);
-            alert(`Fehler beim Verschieben: ${err.message}`);
+            const msg = `Fehler beim Verschieben: ${err.message}`;
+            if (onError) onError(msg);
             return false;
         }
     };

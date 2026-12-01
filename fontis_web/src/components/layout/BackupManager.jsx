@@ -2,16 +2,19 @@ import React, { useState, useEffect } from 'react';
 import { X, Clock, RotateCcw, PlusCircle } from 'lucide-react';
 import { fetchBackups, createBackup, restoreBackup } from '../../api';
 import ConfirmDialog from '../ui/ConfirmDialog';
+import { safeStorage } from '../../utils/storage';
 
 const BackupManager = ({ isOpen, onClose }) => {
     const [backups, setBackups] = useState([]);
     const [isLoading, setIsLoading] = useState(false);
     const [isCreating, setIsCreating] = useState(false);
     const [error, setError] = useState(null);
+    const [successMessage, setSuccessMessage] = useState(null);
     const [confirmDialog, setConfirmDialog] = useState({ isOpen: false, filename: null });
 
     useEffect(() => {
         if (isOpen) {
+            setSuccessMessage(null);
             loadBackups();
         }
     }, [isOpen]);
@@ -53,12 +56,18 @@ const BackupManager = ({ isOpen, onClose }) => {
         setConfirmDialog({ isOpen: false, filename: null });
 
         setIsLoading(true);
+        setError(null);
+        setSuccessMessage(null);
         try {
             await restoreBackup(filename);
-            alert("Backup erfolgreich wiederhergestellt! Die Anwendung wird nun neu geladen.");
-            window.location.reload();
+            safeStorage.removeItem('fontis_activeNodeId');
+            safeStorage.removeItem('fontis_currentRecordIndex');
+            setSuccessMessage("Backup erfolgreich wiederhergestellt! Die Anwendung wird neu geladen...");
+            setTimeout(() => {
+                window.location.reload();
+            }, 1200);
         } catch (e) {
-            alert("Fehler bei der Wiederherstellung: " + e.message);
+            setError("Fehler bei der Wiederherstellung: " + e.message);
             setIsLoading(false);
         }
     };
@@ -111,6 +120,12 @@ const BackupManager = ({ isOpen, onClose }) => {
                             <span>{isCreating ? 'Erstelle...' : 'Jetzt Backup erstellen'}</span>
                         </button>
                     </div>
+
+                    {successMessage && (
+                        <div className="p-3 mb-4 text-sm text-green-800 bg-green-50 rounded border border-green-200">
+                            {successMessage}
+                        </div>
+                    )}
 
                     {error && (
                         <div className="p-3 mb-4 text-sm text-red-700 bg-red-50 rounded border border-red-200">

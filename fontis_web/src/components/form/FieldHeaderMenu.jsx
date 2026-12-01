@@ -37,7 +37,7 @@ const FieldHeaderMenu = ({
     const [menuPlacement, setMenuPlacement] = useState('bottom');
     const menuRef = useRef(null);
 
-    // Close menu on outside click and determine vertical placement
+    // Close menu on outside click
     useEffect(() => {
         if (!isMenuOpen) return;
 
@@ -47,12 +47,6 @@ const FieldHeaderMenu = ({
                 if (onDeselect) onDeselect();
             }
         };
-
-        if (menuRef.current) {
-            const rect = menuRef.current.getBoundingClientRect();
-            const spaceBelow = window.innerHeight - rect.bottom;
-            setMenuPlacement(spaceBelow < 280 ? 'top' : 'bottom');
-        }
 
         document.addEventListener('mousedown', handleClickOutside);
         return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -104,6 +98,11 @@ const FieldHeaderMenu = ({
             <button
                 onClick={(e) => {
                     e.stopPropagation();
+                    if (!isMenuOpen && menuRef.current) {
+                        const rect = menuRef.current.getBoundingClientRect();
+                        const spaceBelow = window.innerHeight - rect.bottom;
+                        setMenuPlacement(spaceBelow < 280 ? 'top' : 'bottom');
+                    }
                     setIsMenuOpen(!isMenuOpen);
                 }}
                 tabIndex={-1}

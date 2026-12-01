@@ -10,7 +10,7 @@ const apiFetch = async (url, options = {}) => {
 
 export const fetchNodePath = async (nodeId) => {
     try {
-        const response = await apiFetch(`/api/nodes/${nodeId}/path`);
+        const response = await apiFetch(`/api/nodes/${encodeURIComponent(nodeId)}/path`);
         if (!response.ok) throw new Error('Failed to fetch node path');
         return await response.json();
     } catch (error) {
@@ -44,7 +44,7 @@ export const fetchArchiveInfo = async () => {
 
 export const fetchNodeChildren = async (nodeId) => {
     try {
-        const response = await apiFetch(`/api/nodes/${nodeId}/children`);
+        const response = await apiFetch(`/api/nodes/${encodeURIComponent(nodeId)}/children`);
         if (!response.ok) throw new Error('Failed to fetch node children');
         const data = await response.json();
         return data.map(n => ({ ...n, isOpen: true }));
@@ -72,7 +72,7 @@ export const createNode = async (parentId, label, layoutFields = []) => {
 export const updateNode = async (nodeId, updates) => {
     // updates can contain: label, isOpen, layoutFields, parentId, sortOrder, targetId, position
     try {
-        const response = await apiFetch(`/api/nodes/${nodeId}`, {
+        const response = await apiFetch(`/api/nodes/${encodeURIComponent(nodeId)}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(updates)
@@ -90,7 +90,7 @@ export const updateNode = async (nodeId, updates) => {
 
 export const deleteNode = async (nodeId) => {
     try {
-        const response = await apiFetch(`/api/nodes/${nodeId}`, { method: 'DELETE' });
+        const response = await apiFetch(`/api/nodes/${encodeURIComponent(nodeId)}`, { method: 'DELETE' });
         if (!response.ok) throw new Error(`Failed to delete node: ${response.statusText}`);
     } catch (error) {
         console.error('API Error:', error);
@@ -100,7 +100,7 @@ export const deleteNode = async (nodeId) => {
 
 export const fetchNodeRecords = async (nodeId) => {
     try {
-        const response = await apiFetch(`/api/nodes/${nodeId}/records`);
+        const response = await apiFetch(`/api/nodes/${encodeURIComponent(nodeId)}/records`);
         if (!response.ok) throw new Error('Failed to fetch records');
         return await response.json();
     } catch (error) {
@@ -111,12 +111,15 @@ export const fetchNodeRecords = async (nodeId) => {
 
 export const updateNodeRecords = async (nodeId, records) => {
     try {
-        const response = await apiFetch(`/api/nodes/${nodeId}/records`, {
+        const response = await apiFetch(`/api/nodes/${encodeURIComponent(nodeId)}/records`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(records)
         });
-        if (!response.ok) throw new Error(`Failed to update records: ${response.statusText}`);
+        if (!response.ok) {
+            const errBody = await response.json().catch(() => ({}));
+            throw new Error(errBody.detail || `Failed to update records: ${response.statusText}`);
+        }
         return await response.json();
     } catch (error) {
         console.error('API Error:', error);
@@ -158,8 +161,11 @@ export const createBackup = async () => {
 
 export const restoreBackup = async (filename) => {
     try {
-        const response = await apiFetch(`/api/backups/${filename}/restore`, { method: 'POST' });
-        if (!response.ok) throw new Error(`Failed to restore backup: ${response.statusText}`);
+        const response = await apiFetch(`/api/backups/${encodeURIComponent(filename)}/restore`, { method: 'POST' });
+        if (!response.ok) {
+            const errBody = await response.json().catch(() => ({}));
+            throw new Error(errBody.detail || `Failed to restore backup: ${response.statusText}`);
+        }
     } catch (error) {
         console.error('API Error:', error);
         throw error;
@@ -198,7 +204,7 @@ export const importJson = async (file, append = false, nodeId = null) => {
             body: formData,
         });
         if (!response.ok) {
-            const errorData = await response.json();
+            const errorData = await response.json().catch(() => ({}));
             throw new Error(errorData.detail || 'Failed to import JSON');
         }
         return await response.json();
@@ -212,7 +218,7 @@ export const exportCsv = async (nodeId = null) => {
     try {
         let url = '/api/export/csv';
         if (nodeId) {
-            url += `?node_id=${nodeId}`;
+            url += `?node_id=${encodeURIComponent(nodeId)}`;
         }
         const response = await apiFetch(url);
         if (!response.ok) {

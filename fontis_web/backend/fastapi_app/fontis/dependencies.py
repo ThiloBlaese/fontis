@@ -1,7 +1,6 @@
 import logging
 import os
 import time
-from typing import Any
 
 from fastapi import Depends, Request
 
@@ -24,12 +23,20 @@ def get_archive_db_path() -> str:
     return path
 
 
-def get_db_manager(current_user: dict = Depends(get_current_user)) -> DBManager:
-    return DBManager(get_archive_db_path())
+def get_db_manager(current_user: dict = Depends(get_current_user)):
+    mgr = DBManager(get_archive_db_path())
+    try:
+        yield mgr
+    finally:
+        mgr.close()
 
 
-def get_search_service(current_user: dict = Depends(get_current_user)) -> SearchService:
-    return SearchService(get_archive_db_path())
+def get_search_service(current_user: dict = Depends(get_current_user)):
+    svc = SearchService(get_archive_db_path())
+    try:
+        yield svc
+    finally:
+        svc.close()
 
 
 def get_backup_service(current_user: dict = Depends(get_current_user)) -> BackupService:

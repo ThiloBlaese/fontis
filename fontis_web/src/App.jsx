@@ -16,6 +16,7 @@ import FormCanvas from './components/form/FormCanvas';
 import { findNodeById, getSubtreeStats } from './utils/treeUtils';
 import { findFreePosition } from './utils/layoutUtils';
 import { spellChecker } from './utils/spellChecker';
+import { safeStorage } from './utils/storage';
 import { toggleAppFullscreen } from './utils/windowUtils';
 import { useSidebarState } from './hooks/useSidebarState';
 import { useTreeData, expandAll, expandPathToNode } from './hooks/useTreeData';
@@ -41,8 +42,23 @@ function App() {
   const closeModal = () => setActiveModal(null);
 
   const [dbReloadTrigger, setDbReloadTrigger] = useState(0);
+  const [toastMessage, setToastMessage] = useState(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = React.useCallback((message) => {
+    setToastMessage(message);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const [spellcheckEnabled, setSpellcheckEnabled] = useState(() => {
-    const saved = localStorage.getItem('fontis_spellcheck');
+    const saved = safeStorage.getItem('fontis_spellcheck');
     return saved !== null ? saved === 'true' : true;
   });
 
@@ -54,7 +70,7 @@ function App() {
 
   const handleToggleSpellcheck = (enabled) => {
     setSpellcheckEnabled(enabled);
-    localStorage.setItem('fontis_spellcheck', enabled.toString());
+    safeStorage.setItem('fontis_spellcheck', enabled.toString());
     if (enabled) {
       spellChecker.init();
     }
@@ -68,13 +84,17 @@ function App() {
 
   const handleDatabaseChanged = () => {
     setActiveNodeId(null);
-    localStorage.removeItem('fontis_activeNodeId');
-    localStorage.removeItem('fontis_currentRecordIndex');
+    safeStorage.removeItem('fontis_activeNodeId');
+    safeStorage.removeItem('fontis_currentRecordIndex');
     spellChecker.reloadFromBackend();
     setDbReloadTrigger(c => c + 1);
   };
 
   const handleExit = async () => {
+    if (window.pywebview?.api?.exit_app) {
+      window.pywebview.api.exit_app();
+      return;
+    }
     try {
       await fetch('/api/system/exit', { method: 'POST' });
     } catch {
@@ -85,7 +105,7 @@ function App() {
   const {
     treeData, setTreeData, handleToggleNode, handleAddNode, handleDeleteNode,
     handleRenameNode, handleMoveNode, updateActiveNodeData
-  } = useTreeData(activeNodeId, setActiveNodeId);
+  } = useTreeData(activeNodeId, setActiveNodeId, showToast);
 
   const activeNode = findNodeById(treeData, activeNodeId);
   const layoutFields = activeNode?.layoutFields || [];
@@ -117,7 +137,7 @@ function App() {
 
   useEffect(() => {
     if (activeNodeId && isLoaded) {
-      localStorage.setItem('fontis_activeNodeId', activeNodeId);
+      safeStorage.setItem('fontis_activeNodeId', activeNodeId);
       setActiveNode(activeNodeId);
     }
   }, [activeNodeId, isLoaded]);
@@ -125,8 +145,8 @@ function App() {
   useEffect(() => {
     const init = async () => {
       const roots = await fetchRootNodes();
-      const savedNodeId = localStorage.getItem('fontis_activeNodeId');
-      const savedRecordIndex = localStorage.getItem('fontis_currentRecordIndex');
+      const savedNodeId = safeStorage.getItem('fontis_activeNodeId');
+      const savedRecordIndex = safeStorage.getItem('fontis_currentRecordIndex');
 
       let currentTree = await expandAll(roots || []);
 
@@ -181,12 +201,14 @@ function App() {
           recordsToSave[currentRecordIndex] = { ...recordsToSave[currentRecordIndex], [fieldId]: value };
           setRecords(recordsToSave);
         }
-        await updateRecords(recordsToSave);
+        return await updateRecords(recordsToSave);
       } catch (error) {
         console.error('Save record failed', error);
+        return null;
       }
     } else {
       await handleFieldBlurBase(fieldId, value, key, manualLayout);
+      return null;
     }
   };
 
@@ -242,6 +264,7 @@ function App() {
       await updateNode(activeNodeId, { layoutFields: newLayout });
     } catch (err) {
       console.error(err);
+      showToast(`Feld konnte nicht gespeichert werden: ${err.message}`);
     }
   };
 
@@ -256,6 +279,7 @@ function App() {
         await updateNode(activeNodeId, { layoutFields: newLayout });
       } catch (error) {
         console.error(error);
+        showToast(`Feld konnte nicht gelöscht werden: ${error.message}`);
       }
     };
 
@@ -270,10 +294,11 @@ function App() {
     }
   };
 
-  const copyPreviousValue = (fieldId) => {
+  const copyPreviousValue = async (fieldId) => {
     if (currentRecordIndex > 0) {
-      const prevValue = records[currentRecordIndex - 1][fieldId];
-      updateField(fieldId, 'value', prevValue || '');
+      const prevValue = records[currentRecordIndex - 1][fieldId] || '';
+      updateField(fieldId, 'value', prevValue);
+      await handleFieldBlur(fieldId, prevValue, 'value');
     }
   };
 
@@ -481,6 +506,22 @@ function App() {
         onCancel={closeConfirmDialog}
         isDanger={confirmDialog.isDanger}
       />
+
+      {toastMessage && (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-[9999] max-w-md bg-red-600 text-white text-xs font-medium px-4 py-3 rounded-xl shadow-xl flex items-center gap-3"
+        >
+          <span className="flex-1">{toastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="text-white/80 hover:text-white font-bold cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </div>
   );
 }

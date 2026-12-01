@@ -1,11 +1,24 @@
 import os
+import re
 import sqlite3
-import shutil
 import logging
-from datetime import datetime, timedelta
-from typing import List
+from datetime import datetime
+from typing import List, Optional, Tuple
 
 logger = logging.getLogger("fontis_backend.backup")
+
+_BACKUP_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:_(\d+))?$")
+
+
+def _parse_backup_sort_key(filename: str, prefix: str) -> Optional[Tuple[datetime, int]]:
+    date_part = filename.removeprefix(f"{prefix}_").removesuffix(".db")
+    match = _BACKUP_TS_RE.match(date_part)
+    if not match:
+        return None
+    dt = datetime.strptime(match.group(1), "%Y-%m-%d_%H-%M-%S")
+    seq = int(match.group(2)) if match.group(2) else 0
+    return (dt, seq)
+
 
 class BackupService:
     def __init__(self, db_path: str, backup_dir: str, backup_prefix: str = "fontis_backup"):
@@ -26,7 +39,14 @@ class BackupService:
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         backup_filename = f"{self.backup_prefix}_{timestamp}.db"
         backup_path = os.path.join(self.backup_dir, backup_filename)
+        counter = 1
+        while os.path.exists(backup_path):
+            backup_filename = f"{self.backup_prefix}_{timestamp}_{counter}.db"
+            backup_path = os.path.join(self.backup_dir, backup_filename)
+            counter += 1
 
+        source_conn = None
+        dest_conn = None
         try:
             # Use SQLite's online backup API for consistency
             source_conn = sqlite3.connect(self.db_path)
@@ -36,7 +56,9 @@ class BackupService:
                 source_conn.backup(dest_conn)
                 
             dest_conn.close()
+            dest_conn = None
             source_conn.close()
+            source_conn = None
             
             logger.info(f"Backup successfully created at: {backup_path}")
             
@@ -47,11 +69,21 @@ class BackupService:
             
         except Exception as e:
             logger.error(f"Failed to perform backup: {e}", exc_info=True)
+            if dest_conn is not None:
+                try:
+                    dest_conn.close()
+                except Exception:
+                    pass
+            if source_conn is not None:
+                try:
+                    source_conn.close()
+                except Exception:
+                    pass
             # If the backup failed, try to clean up the partial file
             if os.path.exists(backup_path):
                 try:
                     os.remove(backup_path)
-                except:
+                except OSError:
                     pass
             raise e
 
@@ -68,9 +100,11 @@ class BackupService:
             for f in files:
                 filepath = os.path.join(self.backup_dir, f)
                 try:
-                    date_str = f.replace(f"{self.backup_prefix}_", "").replace(".db", "")
-                    dt = datetime.strptime(date_str, "%Y-%m-%d_%H-%M-%S")
-                    backups.append((dt, filepath))
+                    sort_key = _parse_backup_sort_key(f, self.backup_prefix)
+                    if sort_key is None:
+                        logger.warning(f"Unrecognized backup file format: {f}")
+                        continue
+                    backups.append((sort_key, filepath))
                 except ValueError:
                     logger.warning(f"Unrecognized backup file format: {f}")
 
@@ -99,30 +133,37 @@ class BackupService:
             for f in files:
                 filepath = os.path.join(self.backup_dir, f)
                 try:
-                    date_str = f.replace(f"{self.backup_prefix}_", "").replace(".db", "")
-                    dt = datetime.strptime(date_str, "%Y-%m-%d_%H-%M-%S")
+                    sort_key = _parse_backup_sort_key(f, self.backup_prefix)
+                    if sort_key is None:
+                        continue
+                    dt, seq = sort_key
                     size = os.path.getsize(filepath)
                     backups.append({
                         "filename": f,
                         "timestamp": dt.isoformat(),
-                        "size_bytes": size
+                        "size_bytes": size,
+                        "_sort_key": (dt, seq),
                     })
                 except Exception as parse_error:
                     logger.warning(f"Error parsing backup file stats {f}: {parse_error}")
             
-            backups.sort(key=lambda x: x["timestamp"], reverse=True)
+            backups.sort(key=lambda x: x["_sort_key"], reverse=True)
+            for item in backups:
+                item.pop("_sort_key", None)
         except Exception as e:
             logger.error(f"Error listing backups: {e}", exc_info=True)
         return backups
 
     def restore_backup(self, filename: str) -> bool:
         """Restores a backup file, replacing the active database."""
-        backup_path = os.path.join(self.backup_dir, filename)
-        if not os.path.exists(backup_path) or not filename.startswith(f"{self.backup_prefix}_"):
+        backup_path = self.get_backup_path(filename)
+        if not backup_path or not filename.startswith(f"{self.backup_prefix}_"):
             logger.error(f"Backup file not found or invalid filename: {filename}")
             return False
 
         logger.info(f"Starting restoration from backup: {filename}")
+        source_conn = None
+        dest_conn = None
         try:
             # Use SQLite's online backup API to copy pages from backup to active db.
             # This safely writes the pages to the active db file under SQLite's transactional
@@ -136,22 +177,44 @@ class BackupService:
                 source_conn.backup(dest_conn)
                 
             dest_conn.close()
+            dest_conn = None
             source_conn.close()
+            source_conn = None
             
             logger.info("Database restoration completed successfully.")
             return True
         except Exception as e:
             logger.error(f"Failed to restore backup: {e}", exc_info=True)
             return False
+        finally:
+            if dest_conn is not None:
+                try:
+                    dest_conn.close()
+                except Exception:
+                    pass
+            if source_conn is not None:
+                try:
+                    source_conn.close()
+                except Exception:
+                    pass
             
-    def get_backup_path(self, filename: str) -> str:
-        """Helper to get and validate the path for a backup file, for downloading."""
+    def get_backup_path(self, filename: str) -> Optional[str]:
+        """Helper to get and validate the path for a backup file, for downloading/restoring."""
+        if (
+            not filename
+            or "/" in filename
+            or "\\" in filename
+            or os.path.basename(filename) != filename
+            or not filename.startswith(f"{self.backup_prefix}_")
+            or not filename.endswith(".db")
+        ):
+            return None
         backup_path = os.path.join(self.backup_dir, filename)
         # Prevent path traversal
-        if os.path.dirname(os.path.abspath(backup_path)) != os.path.abspath(self.backup_dir):
+        if os.path.dirname(os.path.realpath(backup_path)) != os.path.realpath(self.backup_dir):
             return None
             
-        if not os.path.exists(backup_path):
+        if not os.path.isfile(backup_path):
             return None
             
         return backup_path

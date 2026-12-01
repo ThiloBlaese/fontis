@@ -80,8 +80,9 @@ class DesktopApi:
     def choose_database_file(self):
         """Open native file chooser for opening an existing .db file"""
         if self._window:
+            open_dialog = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
             result = self._window.create_file_dialog(
-                webview.OPEN_DIALOG,
+                open_dialog,
                 file_types=('SQLite Datenbank (*.db;*.sqlite;*.sqlite3)', 'Alle Dateien (*.*)')
             )
             if result and len(result) > 0:
@@ -91,8 +92,9 @@ class DesktopApi:
     def choose_new_database_file(self, default_name="archiv.db"):
         """Open native file chooser for saving/creating a new .db file"""
         if self._window:
+            save_dialog = webview.FileDialog.SAVE if hasattr(webview, "FileDialog") else webview.SAVE_DIALOG
             result = self._window.create_file_dialog(
-                webview.SAVE_DIALOG,
+                save_dialog,
                 save_filename=default_name,
                 file_types=('SQLite Datenbank (*.db)', 'Alle Dateien (*.*)')
             )
@@ -107,11 +109,12 @@ class DesktopApi:
         """Open native Save As dialog for exporting files (PDF, CSV, JSON, XML)."""
         import re
         if self._window:
+            save_dialog = webview.FileDialog.SAVE if hasattr(webview, "FileDialog") else webview.SAVE_DIALOG
             safe_label = re.sub(r'[^\w ]+', ' ', file_type_label).strip() or "Datei"
             ext_pattern = f"*.{extension}" if extension != "*" else "*.*"
             file_types = (f"{safe_label} ({ext_pattern})", "Alle Dateien (*.*)")
             result = self._window.create_file_dialog(
-                webview.SAVE_DIALOG,
+                save_dialog,
                 save_filename=default_name,
                 file_types=file_types
             )
@@ -125,6 +128,8 @@ class DesktopApi:
     def write_base64_file(self, target_path: str, b64_content: str):
         """Writes base64-encoded binary content to the chosen local file path."""
         import base64
+        if not target_path or not isinstance(target_path, str):
+            raise ValueError("Kein Zielpfad angegeben.")
         data = base64.b64decode(b64_content)
         with open(target_path, "wb") as f:
             f.write(data)

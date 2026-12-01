@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import List, Dict, Any, Optional
 import sqlite_utils
 import json
@@ -8,14 +9,31 @@ import numpy as np
 
 logger = logging.getLogger("fontis_search")
 
+
+def _py_casefold(val: Any) -> Any:
+    return val.casefold() if isinstance(val, str) else val
+
+
 class SearchService:
     _embedding_model = None
+    _model_lock = threading.Lock()
+    _status_lock = threading.Lock()
     _indexing_status = {"isIndexing": False, "processed": 0, "total": 0}
     MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
     @classmethod
     def get_indexing_status(cls) -> Dict[str, Any]:
-        return dict(cls._indexing_status)
+        with cls._status_lock:
+            return dict(cls._indexing_status)
+
+    @classmethod
+    def _set_indexing_status(cls, is_indexing: bool, processed: int, total: int) -> None:
+        with cls._status_lock:
+            cls._indexing_status = {
+                "isIndexing": is_indexing,
+                "processed": processed,
+                "total": total,
+            }
 
     @classmethod
     def _find_bundled_model_dir(cls) -> Optional[str]:
@@ -54,35 +72,53 @@ class SearchService:
     @classmethod
     def get_embedding_model(cls):
         if cls._embedding_model is None:
-            import os
-            from fastembed import TextEmbedding
+            with cls._model_lock:
+                if cls._embedding_model is None:
+                    import os
+                    from fastembed import TextEmbedding
 
-            bundled_dir = cls._find_bundled_model_dir()
-            if bundled_dir:
-                os.environ.setdefault("HF_HUB_OFFLINE", "1")
-                cls._embedding_model = TextEmbedding(
-                    model_name=cls.MODEL_NAME,
-                    cache_dir=bundled_dir,
-                    local_files_only=True,
-                )
-            else:
-                cache_dir = os.environ.get("FASTEMBED_CACHE_DIR") or os.path.join(
-                    os.path.expanduser("~"), ".cache", "fontis", "fastembed"
-                )
-                os.makedirs(cache_dir, exist_ok=True)
-                cls._embedding_model = TextEmbedding(
-                    model_name=cls.MODEL_NAME,
-                    cache_dir=cache_dir,
-                )
+                    bundled_dir = cls._find_bundled_model_dir()
+                    if bundled_dir:
+                        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                        cls._embedding_model = TextEmbedding(
+                            model_name=cls.MODEL_NAME,
+                            cache_dir=bundled_dir,
+                            local_files_only=True,
+                        )
+                    else:
+                        cache_dir = os.environ.get("FASTEMBED_CACHE_DIR") or os.path.join(
+                            os.path.expanduser("~"), ".cache", "fontis", "fastembed"
+                        )
+                        os.makedirs(cache_dir, exist_ok=True)
+                        cls._embedding_model = TextEmbedding(
+                            model_name=cls.MODEL_NAME,
+                            cache_dir=cache_dir,
+                        )
         return cls._embedding_model
 
     def __init__(self, db_path: str = None):
         self.db_path = db_path
         self.db = None
         if db_path:
-             import sqlite3
-             conn = sqlite3.connect(db_path, check_same_thread=False, timeout=20.0)
-             self.db = sqlite_utils.Database(conn)
+            import sqlite3
+            conn = sqlite3.connect(db_path, check_same_thread=False, timeout=20.0)
+            conn.create_function("py_casefold", 1, _py_casefold)
+            self.db = sqlite_utils.Database(conn)
+
+    def close(self):
+        if self.db is not None:
+            try:
+                self.db.close()
+            except Exception:
+                pass
+            self.db = None
+
+    def _ensure_casefold_func(self):
+        if self.db is not None:
+            try:
+                self.db.conn.create_function("py_casefold", 1, _py_casefold)
+            except Exception:
+                pass
 
     def initialize(self):
         pass
@@ -111,7 +147,9 @@ class SearchService:
         def get_ancestor_labels(node_id: Optional[str]) -> List[str]:
             labels = []
             curr_id = node_id
-            while curr_id and curr_id in node_map:
+            visited = set()
+            while curr_id and curr_id in node_map and curr_id not in visited:
+                visited.add(curr_id)
                 node = node_map[curr_id]
                 parent_id = node.get("parent_id")
                 # Exclude root node (where parent_id is None / empty)
@@ -128,11 +166,11 @@ class SearchService:
             FROM records r
         """
         records_rows = list(self.db.query(records_query))
-        if not records_rows:
-            return
             
-        # Fetch all existing embeddings (id, text_hash) to detect updates/insertions
+        # Fetch all existing embeddings (id, text_hash) to detect updates/insertions/deletions
         existing = {row["id"]: row["text_hash"] for row in self.db.query("SELECT id, text_hash FROM records_embeddings")}
+        if not records_rows and not existing:
+            return
         
         to_embed_ids = []
         to_embed_texts = []
@@ -184,7 +222,7 @@ class SearchService:
             total = len(to_embed_ids)
             batch_size = 32
             logger.info(f"Generating embeddings for {total} records (batch_size={batch_size})...")
-            SearchService._indexing_status = {"isIndexing": True, "processed": 0, "total": total}
+            SearchService._set_indexing_status(True, 0, total)
             try:
                 model = self.get_embedding_model()
                 for start in range(0, total, batch_size):
@@ -203,23 +241,21 @@ class SearchService:
                                 "embedding": emb_bytes
                             }, pk="id", replace=True)
 
-                    SearchService._indexing_status = {
-                        "isIndexing": True,
-                        "processed": end,
-                        "total": total,
-                    }
+                    SearchService._set_indexing_status(True, end, total)
                 logger.info("Embeddings sync completed.")
             finally:
-                SearchService._indexing_status = {"isIndexing": False, "processed": 0, "total": 0}
+                SearchService._set_indexing_status(False, 0, 0)
             
-        # Clean up orphaned embeddings (records that were deleted)
+        # Clean up orphaned embeddings (records that were deleted) in safe chunks
         records_ids_set = {row["id"] for row in records_rows}
         orphaned_ids = [eid for eid in existing if eid not in records_ids_set]
         if orphaned_ids:
             logger.info(f"Cleaning up {len(orphaned_ids)} orphaned embeddings...")
             with self.db.conn:
-                placeholders = ",".join(["?"] * len(orphaned_ids))
-                self.db.execute(f"DELETE FROM records_embeddings WHERE id IN ({placeholders})", orphaned_ids)
+                for start in range(0, len(orphaned_ids), 500):
+                    chunk = orphaned_ids[start:start + 500]
+                    placeholders = ",".join(["?"] * len(chunk))
+                    self.db.execute(f"DELETE FROM records_embeddings WHERE id IN ({placeholders})", chunk)
 
     def semantic_search(self, query_text: str, limit: int = 50, min_score: float = 0.26) -> List[Dict[str, Any]]:
         if not self.db:
@@ -279,34 +315,60 @@ class SearchService:
             
         return results
 
+    def _get_subtree_node_ids(self, root_node_id: Optional[str]) -> Optional[set]:
+        """Returns the set of root_node_id and all descendant node IDs, or None if unscoped."""
+        if not root_node_id or not self.db:
+            return None
+        children_by_parent: Dict[Optional[str], List[str]] = {}
+        for row in self.db.query("SELECT id, parent_id FROM nodes"):
+            children_by_parent.setdefault(row.get("parent_id"), []).append(row["id"])
+
+        allowed = set()
+        stack = [root_node_id]
+        while stack:
+            curr = stack.pop()
+            if curr in allowed:
+                continue
+            allowed.add(curr)
+            for child_id in children_by_parent.get(curr, []):
+                if child_id not in allowed:
+                    stack.append(child_id)
+        return allowed
+
     def _get_records_metadata(self, record_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         if not self.db or not record_ids:
             return {}
-        placeholders = ",".join(["?"] * len(record_ids))
-        sql = f"""
-            SELECT 
-                r.id, 
-                r.node_id, 
-                r.record_index,
-                r.data,
-                n.label as node_label,
-                n.layout_config,
-                (SELECT COUNT(*) FROM nodes child WHERE child.parent_id = n.id) as child_count
-            FROM records r
-            JOIN nodes n ON r.node_id = n.id
-            WHERE r.id IN ({placeholders})
-        """
-        rows = list(self.db.query(sql, record_ids))
-        return {row["id"]: row for row in rows}
+        result: Dict[str, Dict[str, Any]] = {}
+        for start in range(0, len(record_ids), 500):
+            chunk = record_ids[start:start + 500]
+            placeholders = ",".join(["?"] * len(chunk))
+            sql = f"""
+                SELECT 
+                    r.id, 
+                    r.node_id, 
+                    r.record_index,
+                    r.data,
+                    n.label as node_label,
+                    n.layout_config,
+                    (SELECT COUNT(*) FROM nodes child WHERE child.parent_id = n.id) as child_count
+                FROM records r
+                JOIN nodes n ON r.node_id = n.id
+                WHERE r.id IN ({placeholders})
+            """
+            for row in self.db.query(sql, chunk):
+                result[row["id"]] = row
+        return result
 
-    def _filter_and_format_row(self, row: Dict[str, Any], valid_queries: List[str], min_year: Optional[int], max_year: Optional[int], lowest_level_only: bool = False) -> Optional[Dict[str, Any]]:
+    def _filter_and_format_row(self, row: Dict[str, Any], valid_queries: List[str], min_year: Optional[int], max_year: Optional[int], lowest_level_only: bool = False, allowed_node_ids: Optional[set] = None) -> Optional[Dict[str, Any]]:
+        if allowed_node_ids is not None and row.get("node_id") not in allowed_node_ids:
+            return None
         if lowest_level_only and row.get("child_count", 0) > 0:
             return None
         passed_filter = True
         data_json = {}
         try:
             data_json = json.loads(row["data"]) if row["data"] else {}
-        except:
+        except Exception:
             pass
 
         if min_year is not None or max_year is not None:
@@ -315,7 +377,7 @@ class SearchService:
             try:
                 layout = json.loads(row["layout_config"]) if row["layout_config"] else []
                 for field in layout:
-                    if field.get('label', '').strip().upper() == 'LAUFZEIT':
+                    if 'LAUFZEIT' in field.get('label', '').strip().upper():
                         laufzeit_field_ids.append(field.get('id'))
             except Exception as e:
                 logger.error(f"Error parsing layout config for Laufzeit fields: {e}")
@@ -328,7 +390,7 @@ class SearchService:
                 
                 year_pat = r"^(?:ca\.?|circa|c\.|um)?\s*(\d{4})$"
                 date_pat = r"^(?:ca\.?|circa|c\.|um)?\s*(\d{1,2}\.\d{1,2}\.\d{4})$"
-                range_pat = r"^(.+?)\s*-\s*(.+?)$"
+                range_pat = r"^(.+?)\s*[-–—]\s*(.+?)$"
                 
                 start_year = None
                 end_year = None
@@ -363,8 +425,8 @@ class SearchService:
                         elif m_d2: y2 = int(m_d2.group(1).split('.')[2])
                             
                         if y1 and y2:
-                            start_year = y1
-                            end_year = y2
+                            start_year = min(y1, y2)
+                            end_year = max(y1, y2)
                 
                 if start_year and end_year:
                      runtime_ranges.append((start_year, end_year))
@@ -372,13 +434,10 @@ class SearchService:
             if not runtime_ranges:
                 passed_filter = False
             else:
-                r_start, r_end = runtime_ranges[0]
-                
-                if min_year is not None:
-                    if r_end < min_year: passed_filter = False
-                    
-                if max_year is not None:
-                    if r_start > max_year: passed_filter = False
+                passed_filter = any(
+                    (min_year is None or r_end >= min_year) and (max_year is None or r_start <= max_year)
+                    for r_start, r_end in runtime_ranges
+                )
         
         if not passed_filter:
             return None
@@ -391,16 +450,20 @@ class SearchService:
             data = json.loads(row["data"]) if row["data"] else {}
             
             if layout:
-                # 1. Extract signature if field labeled 'signatur' exists
-                for field in layout:
-                    fl = field.get('label', '').strip().lower()
-                    if 'signatur' in fl:
-                        fid = field.get('id')
-                        if fid and fid in data and data[fid]:
-                            val = str(data[fid]).strip()
-                            if val:
-                                signature = val
-                                break
+                # 1. Extract signature: prefer exact 'signatur', then fallback to substring match
+                for exact_only in (True, False):
+                    for field in layout:
+                        fl = field.get('label', '').strip().lower()
+                        matches = (fl == 'signatur') if exact_only else ('signatur' in fl)
+                        if matches:
+                            fid = field.get('id')
+                            if fid and fid in data and data[fid]:
+                                val = str(data[fid]).strip()
+                                if val and not val.startswith('asset:'):
+                                    signature = val
+                                    break
+                    if signature:
+                        break
 
                 # 2. Extract preview text (mirrors FormCanvas.jsx magnifying glass detection)
                 target_field_id = None
@@ -410,7 +473,8 @@ class SearchService:
                     fl = field.get('label', '').strip().lower()
                     if any(kw in fl for kw in ('titel', 'betreff', 'bezeichnung', 'name der einrichtung')) or fl == 'name':
                         fid = field.get('id')
-                        if fid and str(data.get(fid, '')).strip():
+                        val_str = str(data.get(fid, '')).strip() if fid else ''
+                        if val_str and not val_str.startswith('asset:'):
                             target_field_id = fid
                             break
 
@@ -421,17 +485,22 @@ class SearchService:
                         for q in valid_queries:
                             if q.lower() in field_label:
                                 fid = field.get('id')
-                                if fid and str(data.get(fid, '')).strip():
+                                val_str = str(data.get(fid, '')).strip() if fid else ''
+                                if val_str and not val_str.startswith('asset:'):
                                     target_field_id = fid
                                     break
                         if target_field_id:
                             break
 
-                # Fallback: top-left field in layout
+                # Fallback: top-left non-asset field in layout
                 if not target_field_id:
                     sorted_fields = sorted(layout, key=lambda f: (f.get('y', 0), f.get('x', 0)))
-                    if sorted_fields:
-                        target_field_id = sorted_fields[0].get('id')
+                    for field in sorted_fields:
+                        fid = field.get('id')
+                        val_str = str(data.get(fid, '')).strip() if fid else ''
+                        if val_str and not val_str.startswith('asset:'):
+                            target_field_id = fid
+                            break
 
                 if target_field_id and target_field_id in data:
                     val = str(data[target_field_id])
@@ -451,7 +520,7 @@ class SearchService:
             }
         }
 
-    def _filter_and_format_semantic_results(self, semantic_hits: List[Dict[str, Any]], queries: List[str], min_year: Optional[int], max_year: Optional[int], offset: int = 0, limit: int = 50, lowest_level_only: bool = False, min_final_score: float = 0.26) -> List[Dict[str, Any]]:
+    def _filter_and_format_semantic_results(self, semantic_hits: List[Dict[str, Any]], queries: List[str], min_year: Optional[int], max_year: Optional[int], offset: int = 0, limit: int = 50, lowest_level_only: bool = False, min_final_score: float = 0.26, allowed_node_ids: Optional[set] = None) -> List[Dict[str, Any]]:
         if not semantic_hits:
             return []
             
@@ -466,7 +535,7 @@ class SearchService:
                 continue
                 
             row = metadata_map[rec_id]
-            formatted = self._filter_and_format_row(row, queries, min_year, max_year, lowest_level_only=lowest_level_only)
+            formatted = self._filter_and_format_row(row, queries, min_year, max_year, lowest_level_only=lowest_level_only, allowed_node_ids=allowed_node_ids)
             if formatted:
                 base_score = float(hit.get("score", 0.0))
                 lexical_boost = 0.0
@@ -496,7 +565,8 @@ class SearchService:
         results.sort(key=lambda x: x.get("score", 0.0), reverse=True)
         return results[offset:offset+limit]
 
-    def _search_sql(self, fts_query, limit, lowest_level_only: bool = False):
+    def _search_sql(self, fts_query, limit, lowest_level_only: bool = False, allowed_node_ids: Optional[set] = None):
+        params: List[Any] = [fts_query]
         sql = """
             SELECT 
                 r.id, 
@@ -512,13 +582,22 @@ class SearchService:
             JOIN nodes n ON r.node_id = n.id
             WHERE records_fts MATCH ?
         """
+        if allowed_node_ids is not None and len(allowed_node_ids) <= 500:
+            if not allowed_node_ids:
+                return []
+            placeholders = ",".join(["?"] * len(allowed_node_ids))
+            sql += f" AND r.node_id IN ({placeholders})"
+            params.extend(sorted(allowed_node_ids))
         if lowest_level_only:
             sql += " AND n.id NOT IN (SELECT DISTINCT parent_id FROM nodes WHERE parent_id IS NOT NULL AND parent_id != '')"
             
         sql += " ORDER BY rank LIMIT ?"
-        return self.db.query(sql, [fts_query, limit])
+        params.append(limit)
+        return self.db.query(sql, params)
 
-    def _search_sql_all(self, lowest_level_only: bool = False):
+    def _search_sql_all(self, lowest_level_only: bool = False, allowed_node_ids: Optional[set] = None):
+        params: List[Any] = []
+        where_clauses: List[str] = []
         sql = """
             SELECT 
                 r.id, 
@@ -532,13 +611,56 @@ class SearchService:
             FROM records r
             JOIN nodes n ON r.node_id = n.id
         """
+        if allowed_node_ids is not None and len(allowed_node_ids) <= 500:
+            if not allowed_node_ids:
+                return []
+            placeholders = ",".join(["?"] * len(allowed_node_ids))
+            where_clauses.append(f"r.node_id IN ({placeholders})")
+            params.extend(sorted(allowed_node_ids))
         if lowest_level_only:
-            sql += " WHERE n.id NOT IN (SELECT DISTINCT parent_id FROM nodes WHERE parent_id IS NOT NULL AND parent_id != '')"
+            where_clauses.append("n.id NOT IN (SELECT DISTINCT parent_id FROM nodes WHERE parent_id IS NOT NULL AND parent_id != '')")
+        if where_clauses:
+            sql += " WHERE " + " AND ".join(where_clauses)
             
         sql += " ORDER BY n.label, r.record_index"
-        return self.db.query(sql)
+        return self.db.query(sql, params)
 
-    def search_optimized(self, queries: List[str], limit: int = 50, min_year: Optional[int] = None, max_year: Optional[int] = None, offset: int = 0, lowest_level_only: bool = False, *args, **kwargs) -> List[Dict[str, Any]]:
+    def _search_sql_like(self, terms: List[str], limit: int, lowest_level_only: bool = False, allowed_node_ids: Optional[set] = None):
+        """Fallback Unicode case-insensitive substring search for short (< 3 char) queries."""
+        self._ensure_casefold_func()
+        like_clauses = ["py_casefold(f.text_content) LIKE ? ESCAPE '\\'" for _ in terms]
+        params: List[Any] = [
+            f"%{t.casefold().replace(chr(92), chr(92)*2).replace('%', chr(92)+'%').replace('_', chr(92)+'_')}%"
+            for t in terms
+        ]
+        sql = f"""
+            SELECT 
+                r.id, 
+                r.node_id, 
+                r.record_index, 
+                r.data, 
+                n.label as node_label, 
+                n.layout_config,
+                (SELECT COUNT(*) FROM nodes child WHERE child.parent_id = n.id) as child_count,
+                '' as match_preview
+            FROM records_fts f
+            JOIN records r ON f.id = r.id
+            JOIN nodes n ON r.node_id = n.id
+            WHERE {" AND ".join(like_clauses)}
+        """
+        if allowed_node_ids is not None and len(allowed_node_ids) <= 500:
+            if not allowed_node_ids:
+                return []
+            placeholders = ",".join(["?"] * len(allowed_node_ids))
+            sql += f" AND r.node_id IN ({placeholders})"
+            params.extend(sorted(allowed_node_ids))
+        if lowest_level_only:
+            sql += " AND n.id NOT IN (SELECT DISTINCT parent_id FROM nodes WHERE parent_id IS NOT NULL AND parent_id != '')"
+        sql += " ORDER BY n.label, r.record_index LIMIT ?"
+        params.append(limit)
+        return self.db.query(sql, params)
+
+    def search_optimized(self, queries: List[str], limit: int = 50, min_year: Optional[int] = None, max_year: Optional[int] = None, offset: int = 0, lowest_level_only: bool = False, root_node_id: Optional[str] = None, *args, **kwargs) -> List[Dict[str, Any]]:
         if not self.db:
             return []
         valid_queries = [q.strip() for q in queries if q and q.strip()]
@@ -546,26 +668,37 @@ class SearchService:
         # If neither search term nor date bounds are given, nothing to search
         if not valid_queries and min_year is None and max_year is None: 
             return []
-        
+
+        allowed_node_ids = self._get_subtree_node_ids(root_node_id) if root_node_id else None
         results = []
         try:
             if valid_queries:
                 DQ = '"'
-                escaped_queries = [f'"{q.replace(DQ, "")}"' for q in valid_queries]
-                fts_query = f'text_content : ({" AND ".join(escaped_queries)})'
-                
-                candidate_limit = (offset + limit) * 10 if (min_year or max_year or lowest_level_only) else (offset + limit)
-                candidate_limit = max(200, candidate_limit)
-                rows = self._search_sql(fts_query, candidate_limit, lowest_level_only=lowest_level_only)
+                cleaned_queries = [q.replace(DQ, "").strip() for q in valid_queries]
+                cleaned_queries = [q for q in cleaned_queries if q]
+                if not cleaned_queries:
+                    if min_year is None and max_year is None:
+                        return []
+                    rows = self._search_sql_all(lowest_level_only=lowest_level_only, allowed_node_ids=allowed_node_ids)
+                else:
+                    needs_post_filter = bool(min_year is not None or max_year is not None or lowest_level_only or (allowed_node_ids is not None and len(allowed_node_ids) > 500))
+                    candidate_limit = max(2000, (offset + limit) * 20) if needs_post_filter else max(200, offset + limit)
+                    # FTS5 trigram cannot match terms shorter than 3 characters -> use Unicode LIKE fallback
+                    if any(len(q) < 3 for q in cleaned_queries):
+                        rows = self._search_sql_like(cleaned_queries, candidate_limit, lowest_level_only=lowest_level_only, allowed_node_ids=allowed_node_ids)
+                    else:
+                        escaped_queries = [f'"{q}"' for q in cleaned_queries]
+                        fts_query = f'text_content : ({" AND ".join(escaped_queries)})'
+                        rows = self._search_sql(fts_query, candidate_limit, lowest_level_only=lowest_level_only, allowed_node_ids=allowed_node_ids)
             else:
                 # No text query provided -> pure date range search over all records
-                rows = self._search_sql_all(lowest_level_only=lowest_level_only)
+                rows = self._search_sql_all(lowest_level_only=lowest_level_only, allowed_node_ids=allowed_node_ids)
             
             for row in rows:
                 if len(results) >= offset + limit:
                     break
                 
-                formatted = self._filter_and_format_row(row, valid_queries, min_year, max_year, lowest_level_only=lowest_level_only)
+                formatted = self._filter_and_format_row(row, valid_queries, min_year, max_year, lowest_level_only=lowest_level_only, allowed_node_ids=allowed_node_ids)
                 if formatted:
                     formatted["score"] = 1.0
                     results.append(formatted)
@@ -615,17 +748,18 @@ class SearchService:
             
         return merged_results[offset:offset+limit]
 
-    def search(self, queries: List[str], limit: int = 50, min_year: Optional[int] = None, max_year: Optional[int] = None, offset: int = 0, mode: str = "classic", lowest_level_only: bool = False, *args, **kwargs) -> List[Dict[str, Any]]:
+    def search(self, queries: List[str], limit: int = 50, min_year: Optional[int] = None, max_year: Optional[int] = None, offset: int = 0, mode: str = "classic", lowest_level_only: bool = False, root_node_id: Optional[str] = None, *args, **kwargs) -> List[Dict[str, Any]]:
         if mode in ("semantic", "hybrid"):
             valid_queries = [q.strip() for q in queries if q and q.strip()]
             if not valid_queries:
                 if min_year is not None or max_year is not None:
-                    return self.search_optimized(queries, limit=limit, min_year=min_year, max_year=max_year, offset=offset, lowest_level_only=lowest_level_only)
+                    return self.search_optimized(queries, limit=limit, min_year=min_year, max_year=max_year, offset=offset, lowest_level_only=lowest_level_only, root_node_id=root_node_id)
                 return []
             full_query = " ".join(valid_queries)
-            candidate_limit = (offset + limit) * 10 if lowest_level_only else (offset + limit) * 5
+            allowed_node_ids = self._get_subtree_node_ids(root_node_id) if root_node_id else None
+            candidate_limit = (offset + limit) * 10 if (lowest_level_only or allowed_node_ids is not None) else (offset + limit) * 5
             semantic_hits = self.semantic_search(full_query, limit=candidate_limit, min_score=0.18)
-            return self._filter_and_format_semantic_results(semantic_hits, queries, min_year=min_year, max_year=max_year, offset=offset, limit=limit, lowest_level_only=lowest_level_only)
+            return self._filter_and_format_semantic_results(semantic_hits, queries, min_year=min_year, max_year=max_year, offset=offset, limit=limit, lowest_level_only=lowest_level_only, allowed_node_ids=allowed_node_ids)
         else:
-            return self.search_optimized(queries, limit=limit, min_year=min_year, max_year=max_year, offset=offset, lowest_level_only=lowest_level_only)
+            return self.search_optimized(queries, limit=limit, min_year=min_year, max_year=max_year, offset=offset, lowest_level_only=lowest_level_only, root_node_id=root_node_id)
 

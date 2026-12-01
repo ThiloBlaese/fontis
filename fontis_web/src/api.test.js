@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { fetchRootNodes, searchNodes, createBackup } from './api';
+import { fetchRootNodes, searchNodes, createBackup, restoreBackup, importJson } from './api';
 
 describe('API Client', () => {
     beforeEach(() => {
@@ -42,5 +42,30 @@ describe('API Client', () => {
         const res = await createBackup();
         expect(fetch).toHaveBeenCalledWith('/api/backups', { method: 'POST' });
         expect(res.filename).toBe('archiv_2026.db');
+    });
+
+    it('restoreBackup URL-encodes filenames with umlauts and spaces', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({ status: 'ok' })
+        }));
+
+        await restoreBackup('Heimatarchiv Übung_2026-12-01.db');
+        expect(fetch).toHaveBeenCalledWith(
+            '/api/backups/Heimatarchiv%20%C3%9Cbung_2026-12-01.db/restore',
+            { method: 'POST' }
+        );
+    });
+
+    it('importJson handles non-JSON server error responses gracefully', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: false,
+            status: 500,
+            json: async () => { throw new SyntaxError('Unexpected token'); }
+        }));
+
+        const fakeFile = new Blob(['{}'], { type: 'application/json' });
+        await expect(importJson(fakeFile, false)).rejects.toThrow('Failed to import JSON');
     });
 });

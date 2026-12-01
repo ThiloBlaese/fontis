@@ -7,7 +7,6 @@ const RightSidebar = ({
   width,
   isOpen,
   onResizeStart,
-  onToggle,
   onNavigate,
   searchQueries: propSearchQueries,
   setSearchQueries: propSetSearchQueries,
@@ -18,7 +17,6 @@ const RightSidebar = ({
   searchMode: propSearchMode,
   setSearchMode: propSetSearchMode,
   lowestLevelOnly: propLowestLevelOnly,
-  setLowestLevelOnly: propSetLowestLevelOnly,
   searchResults: propSearchResults,
   setSearchResults: propSetSearchResults,
   hasSearched: propHasSearched,
@@ -29,7 +27,6 @@ const RightSidebar = ({
     const [localFromYear, setLocalFromYear] = useState("");
     const [localToYear, setLocalToYear] = useState("");
     const [localSearchMode, setLocalSearchMode] = useState("classic");
-    const [localLowestLevelOnly, setLocalLowestLevelOnly] = useState(false);
     const [localSearchResults, setLocalSearchResults] = useState([]);
     const [localHasSearched, setLocalHasSearched] = useState(false);
 
@@ -41,8 +38,7 @@ const RightSidebar = ({
     const setToYear = propSetToYear || setLocalToYear;
     const searchMode = propSearchMode !== undefined ? propSearchMode : localSearchMode;
     const setSearchMode = propSetSearchMode || setLocalSearchMode;
-    const lowestLevelOnly = propLowestLevelOnly !== undefined ? propLowestLevelOnly : localLowestLevelOnly;
-    const setLowestLevelOnly = propSetLowestLevelOnly || setLocalLowestLevelOnly;
+    const lowestLevelOnly = propLowestLevelOnly !== undefined ? propLowestLevelOnly : false;
     const searchResults = propSearchResults !== undefined ? propSearchResults : localSearchResults;
     const setSearchResults = propSetSearchResults || setLocalSearchResults;
     const hasSearched = propHasSearched !== undefined ? propHasSearched : localHasSearched;
@@ -52,6 +48,7 @@ const RightSidebar = ({
     const [isSearching, setIsSearching] = useState(false);
     const [isSearchingMore, setIsSearchingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
+    const [searchError, setSearchError] = useState(null);
     const [indexingStatus, setIndexingStatus] = useState({ isIndexing: false, processed: 0, total: 0 });
     const inputRef = React.useRef(null);
     const searchAbortControllerRef = React.useRef(null);
@@ -109,19 +106,11 @@ const RightSidebar = ({
         }
         prevFromYear.current = fromYear;
         prevToYear.current = toYear;
-    }, [fromYear, toYear]);
-
-    React.useEffect(() => {
-        const timer = setTimeout(() => {
-            handleSearch();
-        }, 300); 
-
-        return () => clearTimeout(timer);
-    }, [searchQueries, fromYear, toYear, searchMode, lowestLevelOnly]);
+    }, [fromYear, toYear, setFromYear, setToYear]);
 
     const LIMIT = 50;
 
-    const handleSearch = async () => {
+    const handleSearch = React.useCallback(async () => {
         const activeQueries = searchQueries.map(q => q.trim()).filter(q => q);
 
         if (activeQueries.length === 0 && !fromYear && !toYear) {
@@ -132,6 +121,7 @@ const RightSidebar = ({
             setHasSearched(false);
             setHasMore(false);
             setIsSearching(false);
+            setSearchError(null);
             return;
         }
 
@@ -142,11 +132,13 @@ const RightSidebar = ({
         const controller = new AbortController();
         searchAbortControllerRef.current = controller;
         const currentSeq = ++searchSeqRef.current;
+        let didTimeout = false;
 
         // Allow generous timeout for first-time semantic embedding generation on large archives
         const timeoutMs = searchMode === 'classic' ? 20000 : 300000;
         const timeoutId = setTimeout(() => {
             if (currentSeq === searchSeqRef.current) {
+                didTimeout = true;
                 controller.abort();
             }
         }, timeoutMs);
@@ -154,6 +146,7 @@ const RightSidebar = ({
         setIsSearching(true);
         setHasSearched(true);
         setHasMore(true);
+        setSearchError(null);
         try {
             const data = await searchNodes(
                 activeQueries, 
@@ -170,23 +163,37 @@ const RightSidebar = ({
                 const resultsArray = Array.isArray(data) ? data : [];
                 setSearchResults(resultsArray);
                 setHasMore(resultsArray.length === LIMIT);
+                setSearchError(null);
             }
         } catch (error) {
             clearTimeout(timeoutId);
-            if (error.name === 'AbortError') {
+            if (error.name === 'AbortError' && !didTimeout) {
                 return;
             }
             console.error("Search error:", error);
             if (currentSeq === searchSeqRef.current) {
                 setSearchResults([]);
                 setHasMore(false);
+                setSearchError(
+                    didTimeout
+                        ? 'Die Suche hat zu lange gedauert (Zeitüberschreitung). Bitte versuchen Sie es erneut.'
+                        : 'Suche fehlgeschlagen. Bitte prüfen Sie die Verbindung zum lokalen Server.'
+                );
             }
         } finally {
             if (currentSeq === searchSeqRef.current) {
                 setIsSearching(false);
             }
         }
-    };
+    }, [searchQueries, fromYear, toYear, searchMode, lowestLevelOnly, setSearchResults, setHasSearched]);
+
+    React.useEffect(() => {
+        const timer = setTimeout(() => {
+            handleSearch();
+        }, 300);
+
+        return () => clearTimeout(timer);
+    }, [handleSearch]);
 
     const handleResetSearch = () => {
         if (searchAbortControllerRef.current) {
@@ -199,6 +206,7 @@ const RightSidebar = ({
         setHasSearched(false);
         setIsSearching(false);
         setHasMore(false);
+        setSearchError(null);
     };
 
     const handleLoadMore = async () => {
@@ -376,6 +384,10 @@ const RightSidebar = ({
                                 )}
                             </>
                         )}
+                    </div>
+                ) : searchError ? (
+                    <div role="alert" className="text-center text-red-700 bg-red-50 border border-red-200 rounded-xl mt-4 mx-2 p-3 text-xs leading-relaxed">
+                        {searchError}
                     </div>
                 ) : hasSearched && searchResults.length === 0 ? (
                     <div className="text-center text-slate-500 mt-10 px-4 flex flex-col items-center gap-2">

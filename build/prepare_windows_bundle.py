@@ -5,7 +5,6 @@
 """
 
 import os
-import sys
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD_DIR = os.path.join(ROOT_DIR, "build")

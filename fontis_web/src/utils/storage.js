@@ -11,7 +11,7 @@ try {
     window.localStorage.removeItem(testKey);
     isNativeStorageFunctional = true;
   }
-} catch (e) {
+} catch {
   isNativeStorageFunctional = false;
 }
 
@@ -22,7 +22,9 @@ export const safeStorage = {
     if (isNativeStorageFunctional) {
       try {
         return window.localStorage.getItem(key);
-      } catch (e) {}
+      } catch {
+        // Fallback to memory store
+      }
     }
     return Object.prototype.hasOwnProperty.call(memoryStore, key) ? memoryStore[key] : null;
   },
@@ -32,7 +34,9 @@ export const safeStorage = {
       try {
         window.localStorage.setItem(key, strVal);
         return;
-      } catch (e) {}
+      } catch {
+        // Fallback to memory store
+      }
     }
     memoryStore[key] = strVal;
   },
@@ -40,7 +44,9 @@ export const safeStorage = {
     if (isNativeStorageFunctional) {
       try {
         window.localStorage.removeItem(key);
-      } catch (e) {}
+      } catch {
+        // Ignore storage errors
+      }
     }
     delete memoryStore[key];
   },
@@ -48,7 +54,9 @@ export const safeStorage = {
     if (isNativeStorageFunctional) {
       try {
         window.localStorage.clear();
-      } catch (e) {}
+      } catch {
+        // Ignore storage errors
+      }
     }
     for (const k in memoryStore) {
       delete memoryStore[k];

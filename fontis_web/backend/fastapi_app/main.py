@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 import os
 import sys
@@ -9,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from fontis.app_config import get_active_db_path
 from fontis.cloud_routes import router as cloud_router
 from fontis.dependencies import ensure_recent_backup
 from fontis.migration import migrate_db
@@ -38,9 +40,37 @@ logging.basicConfig(
 )
 logger = logging.getLogger("fontis_backend")
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fontis.db")
 
-app = FastAPI(title="Fontis API")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    logger.info("Checking for database migration...")
+    try:
+        active_db_path = get_active_db_path()
+        migrate_db(active_db_path)
+    except Exception as e:
+        logger.error(f"Migration failed: {e}", exc_info=True)
+
+    def prewarm_embeddings():
+        try:
+            from fontis.search_service import SearchService
+
+            # Only prewarm automatically when the embedding model is already available locally
+            # (e.g. bundled in the portable build or previously cached), keeping startup 100% offline.
+            if not SearchService.has_local_embedding_model():
+                return
+
+            logger.info("Pre-warming local semantic search embedding model...")
+            SearchService.get_embedding_model()
+            logger.info("Semantic search embedding model is ready.")
+        except Exception as prewarm_err:
+            logger.error(f"Failed to prewarm semantic model: {prewarm_err}")
+
+    threading.Thread(target=ensure_recent_backup, daemon=True).start()
+    threading.Thread(target=prewarm_embeddings, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Fontis API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -78,39 +108,12 @@ app.include_router(backups_router)
 app.include_router(import_export_router)
 
 
-@app.on_event("startup")
-def startup():
-    logger.info("Checking for database migration...")
-    try:
-        migrate_db(DB_PATH)
-    except Exception as e:
-        logger.error(f"Migration failed: {e}", exc_info=True)
-
-    def prewarm_embeddings():
-        try:
-            from fontis.search_service import SearchService
-
-            # Only prewarm automatically when the embedding model is already available locally
-            # (e.g. bundled in the portable build or previously cached), keeping startup 100% offline.
-            if not SearchService.has_local_embedding_model():
-                return
-
-            logger.info("Pre-warming local semantic search embedding model...")
-            SearchService.get_embedding_model()
-            logger.info("Semantic search embedding model is ready.")
-        except Exception as prewarm_err:
-            logger.error(f"Failed to prewarm semantic model: {prewarm_err}")
-
-    threading.Thread(target=ensure_recent_backup, daemon=True).start()
-    threading.Thread(target=prewarm_embeddings, daemon=True).start()
-
-
 # Static Frontend Bundle & SPA Catch-All
 if getattr(sys, "frozen", False):
     bundle_dir = getattr(sys, "_MEIPASS", os.path.abspath(os.path.dirname(__file__)))
-    FONTIS_DIST_DIR = os.path.join(bundle_dir, "fontis_web/dist")
+    FONTIS_DIST_DIR = os.path.join(bundle_dir, "fontis_web", "dist")
 else:
-    FONTIS_DIST_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../dist"))
+    FONTIS_DIST_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "dist"))
 
 if os.path.exists(FONTIS_DIST_DIR):
     assets_dir = os.path.join(FONTIS_DIST_DIR, "assets")
@@ -125,11 +128,13 @@ async def serve_fontis_spa(full_path: str):
         raise HTTPException(status_code=404, detail=f"API route not found: /{full_path}")
 
     if os.path.exists(FONTIS_DIST_DIR):
-        file_path = os.path.join(FONTIS_DIST_DIR, full_path)
-        if full_path and os.path.exists(file_path) and os.path.isfile(file_path):
-            return FileResponse(file_path)
+        dist_real = os.path.realpath(FONTIS_DIST_DIR)
+        if full_path:
+            file_real = os.path.realpath(os.path.join(dist_real, full_path))
+            if os.path.commonpath([dist_real, file_real]) == dist_real and os.path.isfile(file_real):
+                return FileResponse(file_real)
 
-        index_path = os.path.join(FONTIS_DIST_DIR, "index.html")
+        index_path = os.path.join(dist_real, "index.html")
         if os.path.exists(index_path):
             return FileResponse(index_path)
 

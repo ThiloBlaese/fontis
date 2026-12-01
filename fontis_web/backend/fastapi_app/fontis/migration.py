@@ -21,65 +21,67 @@ def migrate_db(db_path: str):
         return
 
     conn = sqlite_utils.Database(db_path)
-    
-    # Check if migration is needed
-    if "app_state" not in conn.table_names():
-        logger.info("Table 'app_state' not found. Assuming new DB or already migrated.")
-        ensure_schema(conn)
-        return
-
-    if "nodes" in conn.table_names() and "records" in conn.table_names():
-        if conn["nodes"].count > 0:
-            logger.info("Target tables already exist. Checking schema compliance...")
+    try:
+        # Check if migration is needed
+        if "app_state" not in conn.table_names():
+            logger.info("Table 'app_state' not found. Assuming new DB or already migrated.")
             ensure_schema(conn)
             return
 
-    # Create backup only if actual migration is about to run
-    backup_path = f"{db_path}.{int(time.time())}.bak"
-    try:
-        shutil.copy2(db_path, backup_path)
-        logger.info(f"Created backup at {backup_path}")
-    except Exception as e:
-        logger.error(f"Failed to create backup: {e}")
-        return
+        if "nodes" in conn.table_names() and "records" in conn.table_names():
+            if conn["nodes"].count > 0:
+                logger.info("Target tables already exist. Checking schema compliance...")
+                ensure_schema(conn)
+                return
 
-    logger.info("Starting migration...")
-    
-    try:
-        # 1. Read old state
-        app_state_table = conn["app_state"]
-        # Determine strictness: if empty or truncated, might fail
+        # Create backup only if actual migration is about to run
+        backup_path = f"{db_path}.{int(time.time())}.bak"
         try:
-            row = app_state_table.get(1) # ID is always 1
-            tree_data = json.loads(row["tree_data"])
-            active_node_id = row.get("active_node_id", "root")
-        except Exception:
-            # Fallback if app_state is empty/broken
-            logger.warning("Could not read app_state. Using default.")
-            tree_data = []
-            active_node_id = "root"
+            shutil.copy2(db_path, backup_path)
+            logger.info(f"Created backup at {backup_path}")
+        except Exception as e:
+            logger.error(f"Failed to create backup: {e}")
+            return
+
+        logger.info("Starting migration...")
         
-        # 2. Setup new Schema
-        ensure_schema(conn)
-        
-        # 3. Migrate recursive
-        logger.info("Migrating tree data...")
-        # Use transaction for speed and safety
-        with conn.conn:
-            process_nodes(conn, tree_data, parent_id=None)
-        
-        # 4. Save Config
-        conn["app_config"].insert({"key": "active_node_id", "value": json.dumps(active_node_id)}, pk="key", replace=True)
-        
-        # 5. Rename old table
-        if "app_state_legacy" not in conn.table_names():
-            conn.execute("ALTER TABLE app_state RENAME TO app_state_legacy")
-        
-        logger.info("Migration completed successfully.")
-        
-    except Exception as e:
-        logger.error(f"Migration failed: {e}")
-        raise e
+        try:
+            # 1. Read old state
+            app_state_table = conn["app_state"]
+            # Determine strictness: if empty or truncated, might fail
+            try:
+                row = app_state_table.get(1) # ID is always 1
+                tree_data = json.loads(row["tree_data"])
+                active_node_id = row.get("active_node_id", "root")
+            except Exception:
+                # Fallback if app_state is empty/broken
+                logger.warning("Could not read app_state. Using default.")
+                tree_data = []
+                active_node_id = "root"
+            
+            # 2. Setup new Schema
+            ensure_schema(conn)
+            
+            # 3. Migrate recursive
+            logger.info("Migrating tree data...")
+            # Use transaction for speed and safety
+            with conn.conn:
+                process_nodes(conn, tree_data, parent_id=None)
+            
+            # 4. Save Config
+            conn["app_config"].insert({"key": "active_node_id", "value": json.dumps(active_node_id)}, pk="key", replace=True)
+            
+            # 5. Rename old table
+            if "app_state_legacy" not in conn.table_names():
+                conn.execute("ALTER TABLE app_state RENAME TO app_state_legacy")
+            
+            logger.info("Migration completed successfully.")
+            
+        except Exception as e:
+            logger.error(f"Migration failed: {e}")
+            raise e
+    finally:
+        conn.close()
 
 def ensure_schema(db: sqlite_utils.Database):
     # Nodes
@@ -184,14 +186,15 @@ def ensure_schema(db: sqlite_utils.Database):
                      text_content = label + " " + " ".join(text_parts)
                      
                      fts_batch.append((r["id"], text_content, r["node_id"]))
-                 except:
+                 except Exception:
                      continue
             
              if fts_batch:
-                 # Batch insert
-                 db.execute("INSERT INTO records_fts (id, text_content, node_id) VALUES " + 
-                            ",".join(["(?, ?, ?)"] * len(fts_batch)),
-                            [x for item in fts_batch for x in item])
+                 # Batch insert via executemany (avoids SQLITE_MAX_VARIABLE_NUMBER on large archives)
+                 db.conn.executemany(
+                     "INSERT INTO records_fts (id, text_content, node_id) VALUES (?, ?, ?)",
+                     fts_batch,
+                 )
                  db.conn.commit() # Explicit commit for safety
              logger.info(f"Index populated with {len(fts_batch)} records.")
         except Exception as e:
