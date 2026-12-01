@@ -3,6 +3,9 @@ venv/
 .venv/
 node_modules/
 dist/
+build/models/
+build/Fontis/
+build/fontis.ico
 __pycache__/
 *.pyc
 .pytest_cache/

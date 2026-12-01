@@ -22,13 +22,18 @@ from fontis.routers import (
 
 load_dotenv()
 
+_log_handlers = [logging.StreamHandler()]
+try:
+    _log_dir = os.path.join(os.path.expanduser("~"), ".fontis")
+    os.makedirs(_log_dir, exist_ok=True)
+    _log_handlers.insert(0, logging.FileHandler(os.path.join(_log_dir, "fontis.log"), encoding="utf-8"))
+except Exception:
+    pass
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.FileHandler("fontis.log"),
-        logging.StreamHandler(),
-    ],
+    handlers=_log_handlers,
     force=True,
 )
 logger = logging.getLogger("fontis_backend")
@@ -85,7 +90,12 @@ def startup():
         try:
             from fontis.search_service import SearchService
 
-            logger.info("Pre-warming semantic search embedding model...")
+            # Only prewarm automatically when the embedding model is already available locally
+            # (e.g. bundled in the portable build or previously cached), keeping startup 100% offline.
+            if not SearchService.has_local_embedding_model():
+                return
+
+            logger.info("Pre-warming local semantic search embedding model...")
             SearchService.get_embedding_model()
             logger.info("Semantic search embedding model is ready.")
         except Exception as prewarm_err:

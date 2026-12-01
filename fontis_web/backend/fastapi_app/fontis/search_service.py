@@ -10,21 +10,65 @@ logger = logging.getLogger("fontis_search")
 
 class SearchService:
     _embedding_model = None
+    MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+    @classmethod
+    def _find_bundled_model_dir(cls) -> Optional[str]:
+        """Returns the bundled offline fastembed model directory if present (e.g. portable build)."""
+        import os
+        import sys
+
+        candidates = []
+        if getattr(sys, "frozen", False):
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(os.path.join(meipass, "models", "fastembed"))
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "models", "fastembed"))
+            candidates.append(os.path.join(exe_dir, "_internal", "models", "fastembed"))
+
+        for path in candidates:
+            if os.path.isdir(path) and os.listdir(path):
+                return path
+        return None
+
+    @classmethod
+    def has_local_embedding_model(cls) -> bool:
+        """Checks whether the embedding model is already available locally without network access."""
+        import os
+
+        if cls._find_bundled_model_dir():
+            return True
+        cache_dir = os.environ.get("FASTEMBED_CACHE_DIR") or os.path.join(
+            os.path.expanduser("~"), ".cache", "fontis", "fastembed"
+        )
+        return os.path.isdir(cache_dir) and any(
+            "MiniLM" in entry or "models--" in entry for entry in os.listdir(cache_dir)
+        )
 
     @classmethod
     def get_embedding_model(cls):
         if cls._embedding_model is None:
             import os
             from fastembed import TextEmbedding
-            # paraphrase-multilingual-MiniLM-L12-v2 is compact (~118MB) and runs fast on CPU
-            cache_dir = os.environ.get("FASTEMBED_CACHE_DIR") or os.path.join(
-                os.path.expanduser("~"), ".cache", "fontis", "fastembed"
-            )
-            os.makedirs(cache_dir, exist_ok=True)
-            cls._embedding_model = TextEmbedding(
-                model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
-                cache_dir=cache_dir
-            )
+
+            bundled_dir = cls._find_bundled_model_dir()
+            if bundled_dir:
+                os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                cls._embedding_model = TextEmbedding(
+                    model_name=cls.MODEL_NAME,
+                    cache_dir=bundled_dir,
+                    local_files_only=True,
+                )
+            else:
+                cache_dir = os.environ.get("FASTEMBED_CACHE_DIR") or os.path.join(
+                    os.path.expanduser("~"), ".cache", "fontis", "fastembed"
+                )
+                os.makedirs(cache_dir, exist_ok=True)
+                cls._embedding_model = TextEmbedding(
+                    model_name=cls.MODEL_NAME,
+                    cache_dir=cache_dir,
+                )
         return cls._embedding_model
 
     def __init__(self, db_path: str = None):

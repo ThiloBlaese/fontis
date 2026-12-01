@@ -5,8 +5,15 @@ import socket
 import threading
 import logging
 
+# In PyInstaller windowed mode (--noconsole) on Windows, stdout/stderr can be None.
+# Redirect to devnull early so libraries like uvicorn never fail on isatty() checks.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
+
 # Ensure backend directory is in python path
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
@@ -22,9 +29,26 @@ def find_free_port() -> int:
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
+def wait_for_server(port: int, timeout: float = 15.0) -> bool:
+    """Polls localhost until the embedded FastAPI server accepts connections."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+
 def run_server(port: int):
-    # Run uvicorn server in background thread
-    config = uvicorn.Config(app=app, host="127.0.0.1", port=port, log_level="warning")
+    # log_config=None avoids uvicorn's default TTY-checking formatter in windowed builds
+    config = uvicorn.Config(
+        app=app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        log_config=None,
+    )
     server = uvicorn.Server(config)
     server.run()
 
@@ -112,7 +136,7 @@ def main():
     server_thread.start()
 
     url = f"http://127.0.0.1:{port}"
-    time.sleep(1.2)
+    wait_for_server(port, timeout=15.0)
 
     icon_path = os.path.join(BASE_DIR, "../../public/fontis_favicon.png")
     if not os.path.exists(icon_path):

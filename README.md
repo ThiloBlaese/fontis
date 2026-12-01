@@ -38,13 +38,25 @@ Alle Daten bleiben vollständig auf dem eigenen Rechner – als einzelne, portab
 
 ---
 
-## Schnellstart (Linux)
+## Schnellstart unter Windows (Portable – ohne Installation)
 
-### Voraussetzungen
+Ideal für Arbeitsplatz-PCs (auch ohne Admin-Rechte, ohne Python und ohne Node.js):
+
+1. Auf der **[Releases-Seite](https://github.com/ThiloBlaese/fontis/releases)** die Datei **`Fontis-…-Windows-Portable.zip`** herunterladen.
+2. ZIP-Datei an einem beliebigen Ort entpacken (z. B. in *Dokumente* oder auf einen USB-Stick).
+3. **`Fontis.exe`** per Doppelklick starten.
+
+- **100 % offline:** Das lokale Sprachmodell für die semantische Suche ist bereits in der ZIP-Datei enthalten – Fontis baut beim Betrieb **keinerlei Internetverbindung** auf.
+- **Hinweis zu Windows SmartScreen:** Da Open-Source-Anwendungen nicht kostenpflichtig signiert sind, zeigt Windows beim allerersten Start ggf. die Meldung *„Der Computer wurde durch Windows geschützt“*. Dort einfach auf **„Weitere Informationen“ → „Trotzdem ausführen“** klicken.
+- **Beispielarchiv inklusive:** Der Ordner `examples/` liegt direkt im entpackten Verzeichnis bereit.
+
+---
+
+## Schnellstart aus dem Quellcode (Linux & Windows)
+
+### Linux (Voraussetzungen)
 - **Python 3.10+** (mit `python3-venv` und System-WebView-Paketen, unter Ubuntu/Debian z. B. `python3-gi`, `gir1.2-webkit2-4.1` oder `python3-pyqt6`/`qtpy`)
 - **Node.js 20+** (nur zum einmaligen Bauen des Frontends)
-
-### Installation & Start
 
 ```bash
 # 1. Repository klonen
@@ -63,17 +75,10 @@ cd ..
 
 > **Hinweis:** Falls auf einem System kein natives GUI-Fenster (`pywebview`) verfügbar ist, öffnet Fontis automatisch den lokalen Standardbrowser.
 
-### Start unter Windows
+### Windows (aus dem Quellcode / Entwickler)
 
-Voraussetzungen: **Python 3.10+** (bei der Installation *„Add python.exe to PATH“* aktivieren) und **Node.js 20+**.
-
-Danach genügt ein Doppelklick auf **`start_fontis.bat`** (oder in der Eingabeaufforderung / PowerShell):
-
-```powershell
-.\start_fontis.bat
-```
-
-Beim ersten Start baut das Skript automatisch das Frontend, legt die lokale Python-Umgebung an und startet Fontis.
+Voraussetzungen: **Python 3.10+** (*„Add python.exe to PATH“* aktivieren) und **Node.js 20+**.  
+Danach genügt ein Doppelklick auf **`start_fontis.bat`** (baut beim ersten Start automatisch das Frontend und richtet die lokale Python-Umgebung ein).
 
 ---
 
