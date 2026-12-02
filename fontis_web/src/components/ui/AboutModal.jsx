@@ -30,7 +30,7 @@ const AboutModal = ({ isOpen, onClose }) => {
           <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-1.5">
             <div className="flex justify-between">
               <span className="font-semibold text-slate-700">Version:</span>
-              <span className="font-mono text-slate-600">1.0.0</span>
+              <span className="font-mono text-slate-600">1.1.0</span>
             </div>
             <div className="flex justify-between">
               <span className="font-semibold text-slate-700">Lizenz:</span>
